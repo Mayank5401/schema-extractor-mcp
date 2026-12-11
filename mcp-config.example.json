@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "schema-extractor": {
+      "command": "python",
+      "args": ["-m", "schema_extractor.server"],
+      "env": {
+        "MODEL_BACKEND": "claude",
+        "ANTHROPIC_API_KEY": "sk-ant-..."
+      }
+    }
+  }
+}
