@@ -11,21 +11,6 @@ schema, and when extraction comes back empty or invalid it re-inspects the page 
 retries. It is **model-agnostic**: the same code runs against a local Ollama model or
 hosted Claude / Gemini.
 
-## Why it's built this way (it's a job-application demo)
-
-This is a portfolio project meant to target three specific roles at once. Keep these in
-mind when making tradeoffs:
-
-- **Kadoa** (web-scraping agents for hedge funds) → the **self-repair loop** + Pydantic
-  validation + Playwright is the headline. The demo must *show a break and an auto-recovery.*
-- **Zyte – Software Engineer, AI Integrations** → they want a **Python package published to
-  PyPI**, an **MCP / tool-calling interface**, LangChain, and integrations usable from
-  **Claude Code / Cursor**. Keep the MCP server clean and the packaging real.
-- **Pydantic** → built on **Pydantic** schemas, ships a **pydantic-evals** suite, traces in
-  **Logfire**. Shows the agent-infra + evals mindset.
-
-So the differentiators to preserve: structured outputs, retries/self-repair, evals,
-tracing, and graceful failure — the production concerns, not just a working happy path.
 
 ## Decisions already made
 
