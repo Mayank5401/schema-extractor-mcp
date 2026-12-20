@@ -91,28 +91,3 @@ python -m pip wheel --no-deps --wheel-dir dist .
 
 Publishing requires a configured PyPI account and an explicit release; it is not part of
 the local build.
-
-## Demo workflow (2 min)
-
-First rehearse the deterministic, offline break-and-repair:
-
-```bash
-python examples/demo_repair.py
-```
-
-It intentionally returns blank required values once, then recovers on retry. For the
-recording, run the MCP server from the configured virtual environment and call
-`extract_structured` on a public earnings release. Narrate the validate → `ModelRetry` →
-recover path rather than relying on a live page to break unpredictably.
-
-## Demo video (2 min)
-
-Show the loop end to end on a public page, then trigger a repair — e.g. a stricter schema
-or a messier page where the first pass returns empty and the retry recovers. Narrate the
-validate → ModelRetry → recover path. That recovery is the moment that sells it.
-
-> Portfolio project. Target public pages only; respect each site's robots.txt and terms.
->
-> The fetcher accepts only public HTTP(S) hosts and checks browser requests, including
-> redirects, before allowing them. Deployments that accept untrusted URLs should also
-> restrict outbound network access to defend against DNS rebinding.
