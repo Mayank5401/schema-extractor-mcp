@@ -7,9 +7,11 @@ Any MCP client (Claude Desktop, Cursor, etc.) can call it. Run:
 from __future__ import annotations
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 
 from .extractor import extract
 from .schemas import SCHEMAS
+from .selectors import extract_news_with_selectors as extract_news_using_selectors
 
 mcp = FastMCP("schema-extractor")
 
@@ -23,7 +25,25 @@ async def extract_structured(url: str, schema: str = "news", backend: str = "cla
         schema: A registered schema name (see list_schemas), e.g. 'news' or 'product'.
         backend: 'ollama' (local), 'claude', or 'gemini'.
     """
-    result = await extract(url, schema=schema, backend=backend)
+    try:
+        result = await extract(url, schema=schema, backend=backend)
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        raise ToolError(str(exc)) from exc
+    return result.model_dump()
+
+
+@mcp.tool()
+async def extract_news_with_selectors(url: str, backend: str = "claude") -> dict:
+    """Extract a news listing using cached CSS selectors, repairing stale selectors.
+
+    Args:
+        url: A public news-listing page.
+        backend: 'ollama' (local), 'claude', or 'gemini'.
+    """
+    try:
+        result = await extract_news_using_selectors(url, backend=backend)
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        raise ToolError(str(exc)) from exc
     return result.model_dump()
 
 

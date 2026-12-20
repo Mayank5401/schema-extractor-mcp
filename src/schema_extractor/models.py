@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import os
 
+from pydantic_ai.models import Model
 
-def get_model(backend: str | None = None):
+
+def get_model(backend: str | None = None) -> Model:
     """Return a Pydantic AI model for the chosen backend.
 
     backend: "ollama" (local, free), "claude" (Anthropic), or "gemini" (Google).
@@ -22,10 +24,10 @@ def get_model(backend: str | None = None):
         return AnthropicModel(model_name)
 
     if backend == "ollama":
-        from pydantic_ai.models.openai import OpenAIModel
+        from pydantic_ai.models.openai import OpenAIChatModel
         from pydantic_ai.providers.openai import OpenAIProvider
 
-        return OpenAIModel(
+        return OpenAIChatModel(
             os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b"),
             provider=OpenAIProvider(
                 base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
@@ -34,9 +36,9 @@ def get_model(backend: str | None = None):
         )
 
     if backend in ("gemini", "google"):
-        from pydantic_ai.models.gemini import GeminiModel
+        from pydantic_ai.models.google import GoogleModel
 
         # Reads GEMINI_API_KEY from the environment.
-        return GeminiModel(os.getenv("GEMINI_MODEL", "gemini-1.5-flash"))
+        return GoogleModel(os.getenv("GEMINI_MODEL", "gemini-1.5-flash"))
 
     raise ValueError(f"Unknown backend: {backend!r}. Use 'ollama', 'claude', or 'gemini'.")

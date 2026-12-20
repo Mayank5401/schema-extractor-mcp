@@ -1,4 +1,4 @@
-"""Compare backends over public extraction pages with pydantic-evals."""
+"""Evaluate earnings extraction against verified public investor-relations releases."""
 from __future__ import annotations
 
 import asyncio
@@ -9,74 +9,150 @@ from pydantic_evals.evaluators import Evaluator, EvaluatorContext
 
 from schema_extractor.extractor import extract
 
+ExpectedValue = str | tuple[str, ...]
+
 CASES = [
     Case(
-        name="apple-quarterly-results",
+        name="apple-fy2025-q1",
         inputs={
             "url": "https://www.apple.com/newsroom/2025/01/apple-reports-first-quarter-results/",
             "schema": "earnings",
         },
-        expected_output={"required_fields": ["company", "period"], "min_values": 1},
+        expected_output={
+            "company": "Apple",
+            "period": ("fiscal 2025 first quarter", "Q1 2025"),
+            "revenue": ("124.3 billion",),
+            "diluted_eps": ("2.40",),
+        },
     ),
     Case(
-        name="microsoft-quarterly-results",
+        name="apple-fy2025-q2",
         inputs={
-            "url": "https://www.microsoft.com/en-us/Investor/earnings/fy-2025-q1/press-release",
-            "schema": "investor_release",
+            "url": "https://www.apple.com/newsroom/2025/05/apple-reports-second-quarter-results/",
+            "schema": "earnings",
         },
-        expected_output={"required_fields": ["company", "headline"], "min_values": 2},
+        expected_output={
+            "company": "Apple",
+            "period": ("fiscal 2025 second quarter", "Q2 2025"),
+            "revenue": ("95.4 billion",),
+            "diluted_eps": ("1.65",),
+        },
     ),
     Case(
-        name="nvidia-press-releases",
+        name="apple-fy2025-q3",
         inputs={
-            "url": "https://investor.nvidia.com/news-and-events/press-releases/default.aspx",
-            "schema": "news",
+            "url": "https://www.apple.com/newsroom/2025/07/apple-reports-third-quarter-results/",
+            "schema": "earnings",
         },
-        expected_output={"required_fields": ["items"], "min_values": 1},
+        expected_output={
+            "company": "Apple",
+            "period": ("fiscal 2025 third quarter", "Q3 2025"),
+            "revenue": ("94.0 billion",),
+            "diluted_eps": ("1.57",),
+        },
     ),
     Case(
-        name="tesla-production-release",
+        name="apple-fy2025-q4",
         inputs={
-            "url": "https://ir.tesla.com/press-release/tesla-vehicle-production-deliveries-and-deployed-storage",
-            "schema": "investor_release",
+            "url": "https://www.apple.com/newsroom/2025/10/apple-reports-fourth-quarter-results/",
+            "schema": "earnings",
         },
-        expected_output={"required_fields": ["company", "headline"], "min_values": 2},
+        expected_output={
+            "company": "Apple",
+            "period": ("fiscal 2025 fourth quarter", "Q4 2025"),
+            "revenue": ("102.5 billion",),
+            "diluted_eps": ("1.85",),
+        },
     ),
     Case(
-        name="sec-apple-filing",
+        name="nvidia-fy2025-q4",
         inputs={
-            "url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000077/aapl-20241228.htm",
-            "schema": "financial_table",
+            "url": (
+                "https://investor.nvidia.com/news/press-release-details/2025/"
+                "NVIDIA-Announces-Financial-Results-for-Fourth-Quarter-and-Fiscal-2025/"
+                "default.aspx"
+            ),
+            "schema": "earnings",
         },
-        expected_output={"required_fields": ["title", "rows"], "min_values": 2},
+        expected_output={
+            "company": "NVIDIA",
+            "period": ("fourth quarter and fiscal 2025", "Q4 FY2025"),
+            "revenue": ("39.3 billion",),
+            "diluted_eps": ("0.89",),
+        },
     ),
 ]
 
 
-class RequiredFields(Evaluator):
-    """Pass if required fields contain enough usable values."""
+def _score_expected_fields(
+    expected: dict[str, ExpectedValue], output: dict[str, object]
+) -> float:
+    if not expected:
+        return 0.0
+
+    matched = 0
+    for field, alternatives in expected.items():
+        value = output.get(field)
+        if value is None:
+            continue
+        expected_values = (alternatives,) if isinstance(alternatives, str) else alternatives
+        normalized_value = " ".join(str(value).casefold().split())
+        if any(
+            " ".join(candidate.casefold().split()) in normalized_value
+            for candidate in expected_values
+        ):
+            matched += 1
+    return matched / len(expected)
+
+
+class GoldenValues(Evaluator):
+    """Score the fraction of expected field values found in the extraction."""
 
     async def evaluate(self, ctx: EvaluatorContext) -> float:
         expected = ctx.expected_output or {}
-        required = expected.get("required_fields", [])
         output = ctx.output or {}
-        if not all(output.get(field) not in (None, "", []) for field in required):
-            return 0.0
-        return 1.0
+        return _score_expected_fields(expected, output)
 
 
-async def task(inputs: dict) -> dict:
-    result = await extract(inputs["url"], schema=inputs["schema"])
-    return result.model_dump()
+def _configured_backends() -> list[str]:
+    supported = {"ollama", "claude", "gemini"}
+    backends = [
+        backend.strip().lower()
+        for backend in os.getenv("EVAL_BACKENDS", "ollama").split(",")
+        if backend.strip()
+    ]
+    unsupported = set(backends) - supported
+    if not backends or unsupported:
+        raise ValueError(
+            f"EVAL_BACKENDS must contain one or more of {sorted(supported)}; "
+            f"got {backends!r}"
+        )
+    return backends
+
+
+async def _run_backend(backend: str) -> None:
+    dataset = Dataset(
+        name="schema-extractor-public-earnings",
+        cases=CASES,
+        evaluators=[GoldenValues()],
+    )
+
+    async def task(inputs: dict[str, str]) -> dict[str, object]:
+        result = await extract(
+            inputs["url"],
+            schema=inputs["schema"],
+            backend=backend,
+        )
+        return result.model_dump()
+
+    print(f"\n=== backend: {backend} ===")
+    report = await dataset.evaluate(task, max_concurrency=1, task_timeout=120)
+    report.print()
 
 
 async def main() -> None:
-    dataset = Dataset(name="schema-extractor-public-pages", cases=CASES, evaluators=[RequiredFields()])
-    for backend in ("ollama", "claude"):
-        os.environ["MODEL_BACKEND"] = backend
-        print(f"\n=== backend: {backend} ===")
-        report = await dataset.evaluate(task)
-        report.print()
+    for backend in _configured_backends():
+        await _run_backend(backend)
 
 
 if __name__ == "__main__":

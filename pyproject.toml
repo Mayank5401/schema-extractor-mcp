@@ -6,14 +6,14 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2",
-    "pydantic-ai>=0.0.14",
+    "pydantic-ai>=2,<3",
     "playwright>=1.40",
-    "mcp>=1.2",
+    "mcp>=1.30,<2",
     "python-dotenv>=1.0",
 ]
 
 [project.optional-dependencies]
-evals = ["pydantic-evals"]
+evals = ["pydantic-evals>=2,<3"]
 trace = ["logfire"]
 dev = ["pytest", "pytest-asyncio"]
 
@@ -26,3 +26,4 @@ packages = ["src/schema_extractor"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+pythonpath = ["."]

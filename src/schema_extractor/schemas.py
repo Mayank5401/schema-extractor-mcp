@@ -14,6 +14,29 @@ class NewsList(BaseModel):
     items: list[NewsItem] = Field(min_length=1)
 
 
+class NewsSelectorPlan(BaseModel):
+    item_selector: str = Field(
+        min_length=1, max_length=512, description="CSS selector matching each news item"
+    )
+    title_selector: str = Field(
+        min_length=1, max_length=512, description="CSS selector for an item's title"
+    )
+    link_selector: str | None = Field(
+        None, max_length=512, description="Optional CSS selector for an item's link"
+    )
+    date_selector: str | None = Field(
+        None, max_length=512, description="Optional CSS selector for an item's date"
+    )
+
+
+class NewsSelectorExtraction(BaseModel):
+    data: NewsList
+    selectors: NewsSelectorPlan
+    repaired: bool = Field(
+        description="Whether a stale cached selector plan was regenerated"
+    )
+
+
 class Product(BaseModel):
     name: str = Field(min_length=1)
     price: str | None = Field(None, description="Price exactly as displayed")

@@ -39,18 +39,18 @@ tracing, and graceful failure — the production concerns, not just a working ha
 
 ## MVP scope (build this first)
 
-1. MCP server exposing `extract_structured(url, schema, backend)` — `server.py` (done, stub).
-2. Extraction agent + Playwright fetch + schema validation — `extractor.py` (done, stub).
-3. Self-repair loop — `extractor.py` output validator (done, stub).
-4. README + a 2-minute Loom showing a break-and-repair.
+1. MCP server exposing structured extraction — implemented.
+2. Playwright fetch + schema validation + URL checks — implemented.
+3. Self-repair loop with `ModelRetry` — implemented and covered by an offline test/demo.
+4. README and demo workflow — documented; recording remains external.
 
-## Add-ons (after MVP — each unlocks a role)
+## Add-ons
 
-- `pydantic-evals` suite over ~5 real public pages with golden outputs → Pydantic.
-- Logfire tracing (tokens, latency, repair attempts) → Pydantic.
-- Publish to PyPI + MCP config snippet for Claude/Cursor → Zyte.
-- **Stretch for Kadoa:** a mode where the agent generates reusable CSS/XPath selectors
-  (not just LLM extraction) so a real selector break can trigger visible repair.
+- `pydantic-evals` suite over five public earnings releases with golden field values.
+- Optional Logfire tracing; prompt/page content is excluded.
+- Reusable CSS selector plan with local caching and repair for news listings.
+- PyPI package build and MCP config example are ready; publishing still needs an explicit
+  release and account configuration.
 
 ## Stack
 
@@ -65,5 +65,9 @@ pytest. Target **public** finance / investor-relations pages only.
 
 ## Status
 
-Scaffold only. The agent loop, schemas and server are stubs that run but need hardening:
-better HTML cleaning, more schemas, real eval cases, and the selector-mode stretch.
+The core MCP server, schemas, Playwright fetcher, URL guard, self-repair validator,
+configurable navigation timeout, and optional Logfire instrumentation are implemented.
+The evaluation suite uses five public earnings releases with golden field values. News
+listing extraction also supports cached CSS selectors that self-repair when stale.
+Publishing to PyPI and recording the demo remain external release/demo work; do not publish
+or incur hosted-model charges without explicit approval.
