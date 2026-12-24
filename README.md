@@ -46,26 +46,36 @@ streamlit run src/schema_extractor/ui.py --server.address 127.0.0.1
 Make sure the Ollama app is running first. If it is not, start `ollama serve` in a
 separate terminal.
 
-Open the local address Streamlit prints (usually `http://127.0.0.1:8501`). The page walks
-through three steps:
+Open the local address Streamlit prints (usually `http://127.0.0.1:8501`).
 
-1. **Choose a page.** A public Apple earnings release is filled in. The sample buttons
-   below the URL box load other verified earnings releases and select the `earnings` schema.
-2. **Choose what to extract.** Pick a schema (the fields it returns are listed under the
-   selector) and a model. Ollama is selected by default; the local model defaults to
-   `qwen3:8b` and can be changed with `OLLAMA_MODEL` in `.env`. Choosing Claude or Gemini
-   shows a charges warning. Nothing is sent to any model until you press
-   **Extract structured data**, and pressing Enter in the URL box does not start a run.
-3. **Result.** Only data that passed Pydantic validation is shown, as headline values, a
-   field table and raw JSON, with a **Download JSON** button. The last result stays on screen
-   if you change the settings, and is marked as a previous result until you run again.
-   A one-line summary and a **Timing breakdown** table show where the time went: setup,
-   each page-fetch step, every model call with its tokens, and why any retry happened. The
-   table opens on its own when self-repair needed a retry.
+- **Try it** (left card). A public Apple earnings release is filled in, so the first run
+  needs no setup. Paste any public http(s) page or pick a sample, choose what to extract
+  (the fields it returns are listed below the selector) and a model. A status line shows
+  whether Ollama is running and the model is installed, or whether a hosted model's API key
+  is set. Ollama is the default; choosing Claude or Gemini shows a charges warning. Nothing
+  is sent to any model until you press **Extract structured data**, and pressing Enter in
+  the address box does not start a run.
+- **Result** (right card). Before a run it previews the four stages (load, extract,
+  validate, repair) and the schema's fields. During a run a clock ticks and the inputs are
+  locked, so a stray click cannot cancel it. Afterwards it shows only data that passed
+  Pydantic validation: a badge for a first-try pass or a self-repair, headline values, a
+  **Where the time went** bar (rejected calls in amber), the self-repair explanation when a
+  retry happened, the full **Timing breakdown**, and tabs for the fields, the raw JSON, and
+  **Use in code** snippets that repeat the same extraction over MCP or from Python. Errors
+  name the cause and offer one next step (for example `ollama serve`, or loading the sample
+  when a site blocks automated browsers). A result whose settings you have since changed is
+  marked as a previous result and names what changed.
+- **Top bar.** **Use from Claude or Cursor** shows the MCP server command and client
+  config. **Dark mode** switches theme; the page reloads and keeps your inputs and result.
 
-The theme lives in `.streamlit/config.toml`, so start Streamlit from the project root. It
-follows your system's light or dark setting, and it hides Streamlit's developer menu for
-clean recordings; set `toolbarMode = "developer"` there while debugging.
+The local model defaults to `qwen3:8b` (change it with `OLLAMA_MODEL`). Its "thinking"
+mode is turned off for extraction, which cut a typical run from about 45 s to under 15 s;
+set `OLLAMA_REASONING_EFFORT` (`low`, `medium`, `high`, or `default`) to turn it back on.
+
+The light and dark palettes live in `.streamlit/config.toml`, so start Streamlit from the
+project root. The app follows your system setting until you use the toggle, and it hides
+Streamlit's developer menu for clean recordings; set `toolbarMode = "developer"` there
+while debugging.
 
 ## Run as an MCP server (Claude Desktop / Cursor)
 

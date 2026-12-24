@@ -257,3 +257,63 @@ def test_call_seconds_is_unknown_on_pydantic_ai_without_durations():
     from schema_extractor.stats import _call_seconds
 
     assert _call_seconds(SimpleNamespace()) is None
+
+
+def test_run_store_restores_recent_runs_and_drops_the_oldest():
+    from schema_extractor.ui_helpers import RunStore
+
+    store = RunStore(capacity=2)
+    first = store.put({"n": 1})
+    second = store.put({"n": 2})
+    assert store.get(first) == {"n": 1}
+    assert first != second
+
+    third = store.put({"n": 3})
+    assert store.get(first) is None  # oldest dropped
+    assert store.get(second) == {"n": 2} and store.get(third) == {"n": 3}
+    assert store.get(None) is None and store.get("unknown") is None
+
+
+async def _earnings_run(monkeypatch, answers):
+    answers = iter(answers)
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args=next(answers))])
+
+    async def fake_page(url: str) -> str:
+        return "Fixture page"
+
+    monkeypatch.setenv("PYDANTIC_AI_NO_BANNER", "1")
+    monkeypatch.delenv("LOGFIRE_TOKEN", raising=False)
+    monkeypatch.setattr(extractor, "fetch_page", fake_page)
+    monkeypatch.setattr(extractor, "get_model", lambda backend: FunctionModel(respond))
+    return await extractor.extract_with_stats("https://example.com", "earnings", "test")
+
+
+@pytest.mark.asyncio
+async def test_missing_key_fields_get_one_more_look_then_are_accepted(monkeypatch):
+    """A page without earnings data (e.g. a news site) must not burn every retry."""
+    only_company = {"company": "Y Combinator"}
+    run = await _earnings_run(monkeypatch, [only_company, only_company, only_company])
+
+    assert run.output.company == "Y Combinator"
+    assert run.stats.retries == 1
+    assert "key fields came back empty: revenue, diluted_eps" in (
+        run.stats.model_calls[1].retry_reason)
+
+
+@pytest.mark.asyncio
+async def test_key_field_retry_recovers_fields_the_model_missed(monkeypatch):
+    run = await _earnings_run(monkeypatch, [
+        {"company": "Apple"},
+        {"company": "Apple", "revenue": "$124.3 billion", "diluted_eps": "$2.40"},
+    ])
+    assert run.output.revenue == "$124.3 billion"
+    assert run.stats.retries == 1
+
+
+@pytest.mark.asyncio
+async def test_some_key_fields_present_needs_no_retry(monkeypatch):
+    """Apple's release has revenue and EPS but no net income: no extra model call."""
+    run = await _earnings_run(monkeypatch, [{"company": "Apple", "revenue": "$124.3 billion"}])
+    assert run.stats.retries == 0

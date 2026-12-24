@@ -21,7 +21,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Route, TimeoutError as PlaywrightTimeoutError
 
 from .models import get_model
-from .schemas import SCHEMAS
+from .schemas import KEY_FIELDS, SCHEMAS
 from .stats import (
     ExtractionRun,
     ExtractionStats,
@@ -269,6 +269,11 @@ def _looks_empty(data: dict) -> bool:
     return not data or all(_is_missing(value) for value in data.values())
 
 
+def missing_key_fields(schema: str, data: dict) -> list[str]:
+    """The schema's key fields that are empty in `data`, in schema order."""
+    return [name for name in KEY_FIELDS.get(schema, ()) if _is_missing(data.get(name))]
+
+
 async def extract(url: str, schema: str = "news", backend: str | None = None) -> BaseModel:
     """Extract `schema` data from `url` using `backend`, with self-repair on failure."""
     return (await extract_with_stats(url, schema=schema, backend=backend)).output
@@ -292,12 +297,26 @@ async def extract_with_stats(
         retries=3,  # self-repair: a raised ModelRetry below is fed back and retried
     )
 
+    key_fields = KEY_FIELDS.get(schema, ())
+    asked_for_key_fields = False
+
     @agent.output_validator
     def _non_empty(output: BaseModel) -> BaseModel:
-        if _looks_empty(output.model_dump()):
+        nonlocal asked_for_key_fields
+        data = output.model_dump()
+        if _looks_empty(data):
             raise ModelRetry(
                 "The extraction came back empty. Re-inspect the HTML, locate the repeating "
                 "elements that actually hold the data, and extract them again."
+            )
+        missing = missing_key_fields(schema, data)
+        # Ask once: a page that holds other kinds of data won't improve with more retries.
+        if key_fields and len(missing) == len(key_fields) and not asked_for_key_fields:
+            asked_for_key_fields = True
+            raise ModelRetry(
+                f"These key fields came back empty: {', '.join(missing)}. Look through the "
+                "visible text and tables again and fill any that are on the page. If the "
+                "page really does not contain them, return null for them again."
             )
         return output
 
