@@ -28,7 +28,7 @@ def get_model(backend: str | None = None) -> Model:
         from pydantic_ai.providers.openai import OpenAIProvider
 
         return OpenAIChatModel(
-            os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b"),
+            os.getenv("OLLAMA_MODEL", "qwen3:8b"),
             provider=OpenAIProvider(
                 base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
                 api_key="ollama",  # Ollama ignores the key but the client requires one
