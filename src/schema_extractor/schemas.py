@@ -80,3 +80,17 @@ SCHEMAS: dict[str, type[BaseModel]] = {
     "earnings": EarningsSummary,
     "financial_table": FinancialTable,
 }
+
+# The fields that make a result useful for each schema, beyond its required identifier.
+# If every key field comes back empty the agent asks the model to look again once; if they
+# are still empty the page most likely holds a different kind of data, and the result is
+# reported as mostly empty rather than retried until the budget runs out. Only figures
+# count: small models fill text fields such as the period with filler ("Quarter") on pages
+# that have no earnings at all. Net income is left out because many releases (Apple's
+# among them) do not state it in the text.
+# Schemas whose required fields already demand real data (news items, table rows, a
+# release headline) need no key fields.
+KEY_FIELDS: dict[str, tuple[str, ...]] = {
+    "earnings": ("revenue", "diluted_eps"),
+    "product": ("price",),
+}

@@ -24,7 +24,7 @@ playwright install chromium
 cp .env.example .env            # defaults to Claude Haiku; set ANTHROPIC_API_KEY
 
 # 3a. Free / local: pull a model with Ollama (https://ollama.com)
-ollama pull qwen2.5-coder:7b
+ollama pull qwen3:8b
 # Then set MODEL_BACKEND=ollama in .env
 
 # 3b. Or use Claude: put ANTHROPIC_API_KEY in .env and set MODEL_BACKEND=claude
@@ -34,6 +34,49 @@ ollama pull qwen2.5-coder:7b
 python -m schema_extractor.extractor https://example.com
 ```
 
+## Try the local demo UI
+
+Install the optional UI dependency and start Streamlit from the project root:
+
+```bash
+pip install -e ".[demo]"
+streamlit run src/schema_extractor/ui.py --server.address 127.0.0.1
+```
+
+Make sure the Ollama app is running first. If it is not, start `ollama serve` in a
+separate terminal.
+
+Open the local address Streamlit prints (usually `http://127.0.0.1:8501`).
+
+- **Try it** (left card). A public Apple earnings release is filled in, so the first run
+  needs no setup. Paste any public http(s) page or pick a sample, choose what to extract
+  (the fields it returns are listed below the selector) and a model. A status line shows
+  whether Ollama is running and the model is installed, or whether a hosted model's API key
+  is set. Ollama is the default; choosing Claude or Gemini shows a charges warning. Nothing
+  is sent to any model until you press **Extract structured data**, and pressing Enter in
+  the address box does not start a run.
+- **Result** (right card). Before a run it previews the four stages (load, extract,
+  validate, repair) and the schema's fields. During a run a clock ticks and the inputs are
+  locked, so a stray click cannot cancel it. Afterwards it shows only data that passed
+  Pydantic validation: a badge for a first-try pass or a self-repair, headline values, a
+  **Where the time went** bar (rejected calls in amber), the self-repair explanation when a
+  retry happened, the full **Timing breakdown**, and tabs for the fields, the raw JSON, and
+  **Use in code** snippets that repeat the same extraction over MCP or from Python. Errors
+  name the cause and offer one next step (for example `ollama serve`, or loading the sample
+  when a site blocks automated browsers). A result whose settings you have since changed is
+  marked as a previous result and names what changed.
+- **Top bar.** **Use from Claude or Cursor** shows the MCP server command and client
+  config. **Dark mode** switches theme; the page reloads and keeps your inputs and result.
+
+The local model defaults to `qwen3:8b` (change it with `OLLAMA_MODEL`). Its "thinking"
+mode is turned off for extraction, which cut a typical run from about 45 s to under 15 s;
+set `OLLAMA_REASONING_EFFORT` (`low`, `medium`, `high`, or `default`) to turn it back on.
+
+The light and dark palettes live in `.streamlit/config.toml`, so start Streamlit from the
+project root. The app follows your system setting until you use the toggle, and it hides
+Streamlit's developer menu for clean recordings; set `toolbarMode = "developer"` there
+while debugging.
+
 ## Run as an MCP server (Claude Desktop / Cursor)
 
 ```bash
@@ -42,7 +85,9 @@ python -m schema_extractor.server
 
 Add it to your MCP client with `mcp-config.example.json` (point `command` at your venv's
 python). The client has three tools: `extract_structured(url, schema, backend)`,
-`extract_news_with_selectors(url, backend)`, and `list_schemas()`.
+`extract_news_with_selectors(url, backend)`, and `list_schemas()`. If a call omits
+`backend`, the server uses `MODEL_BACKEND` (default `ollama`), so hosted models are only
+called, and charged, when you choose them.
 
 The selector tool is for news listings. It caches the generated CSS selector plan locally
 under `~/.cache/schema-extractor-mcp/` by default, reuses it on later calls, and asks the

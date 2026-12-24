@@ -161,13 +161,45 @@ async def test_mcp_tool_returns_expected_errors_as_tool_errors(monkeypatch, erro
     async def fail_extract(url, schema, backend):
         assert url == "https://example.com"
         assert schema == "news"
-        assert backend == "claude"
+        assert backend is None
         raise error
 
     monkeypatch.setattr(server, "extract", fail_extract)
 
     with pytest.raises(ToolError, match=str(error)):
         await server.extract_structured("https://example.com")
+
+
+@pytest.mark.asyncio
+async def test_mcp_tools_default_to_configured_backend(monkeypatch):
+    """Omitting backend must not silently pick a paid hosted model."""
+    from pydantic_ai.models.openai import OpenAIChatModel
+
+    from schema_extractor.models import get_model
+
+    seen: list[str | None] = []
+
+    class Result:
+        def model_dump(self):
+            return {}
+
+    async def record_extract(url, schema, backend):
+        seen.append(backend)
+        return Result()
+
+    async def record_selectors(url, backend):
+        seen.append(backend)
+        return Result()
+
+    monkeypatch.setattr(server, "extract", record_extract)
+    monkeypatch.setattr(server, "extract_news_using_selectors", record_selectors)
+
+    await server.extract_structured("https://example.com")
+    await server.extract_news_with_selectors("https://example.com")
+
+    assert seen == [None, None]
+    monkeypatch.setenv("MODEL_BACKEND", "ollama")
+    assert isinstance(get_model(seen[0]), OpenAIChatModel)
 
 
 @pytest.mark.asyncio

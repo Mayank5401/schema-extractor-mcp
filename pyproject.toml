@@ -16,6 +16,7 @@ dependencies = [
 evals = ["pydantic-evals>=2,<3"]
 trace = ["logfire"]
 dev = ["pytest", "pytest-asyncio"]
+demo = ["streamlit>=1.68"]
 
 [build-system]
 requires = ["hatchling"]

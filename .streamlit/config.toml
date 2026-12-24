@@ -1,0 +1,51 @@
+# Theme for the local demo UI. Launch from the repo root so Streamlit finds this file:
+#   streamlit run src/schema_extractor/ui.py
+# Light and dark palettes are both defined, so the app follows the viewer's system setting.
+# Colours are chosen for WCAG AA (4.5:1) text contrast in both modes.
+
+[theme]
+baseRadius = "0.625rem"
+buttonRadius = "0.625rem"
+showWidgetBorder = true
+metricValueFontSize = "1.35rem"
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+# Tighter than Streamlit's defaults so the Extract button sits higher on phones.
+paddingTop = "1.5rem"
+paddingBottom = "2rem"
+
+[theme.light]
+primaryColor = "#4F46E5"
+linkColor = "#4F46E5"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F6F8"
+textColor = "#111827"
+borderColor = "#E5E7EB"
+dataframeBorderColor = "#E5E7EB"
+dataframeHeaderBackgroundColor = "#F5F6F8"
+# Near-black so inline code inside captions (drawn at 60% opacity) still clears 4.5:1.
+codeTextColor = "#111827"
+violetTextColor = "#4338CA"
+violetBackgroundColor = "#EEF2FF"
+grayTextColor = "#475569"
+grayBackgroundColor = "#F1F5F9"
+
+[theme.dark]
+# Dark enough for white button text (5.1:1); badges use the lighter violet below.
+primaryColor = "#5A5CE8"
+linkColor = "#A5B4FC"
+backgroundColor = "#0F1117"
+secondaryBackgroundColor = "#1A1D27"
+textColor = "#E5E7EB"
+borderColor = "#2A2E3A"
+dataframeBorderColor = "#2A2E3A"
+dataframeHeaderBackgroundColor = "#1A1D27"
+codeTextColor = "#C7D2FE"
+violetTextColor = "#A5B4FC"
+violetBackgroundColor = "#1E1B4B"
+grayTextColor = "#CBD5E1"
+grayBackgroundColor = "#1E293B"
+
+[client]
+# Hides the deploy button and developer menu for clean demo recordings.
+# Use toolbarMode = "developer" (or remove this line) while debugging.
+toolbarMode = "minimal"

@@ -1,0 +1,608 @@
+"""Local Streamlit interface for trying the schema extractor.
+
+One card holds the inputs and the only primary button; every run outcome (running,
+success, self-repair, errors) appears in the Result card. Page and model text is never
+rendered as Markdown or HTML.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+from datetime import datetime
+from typing import Any
+
+import streamlit as st
+
+from schema_extractor import extractor, ui_helpers
+from schema_extractor.schemas import KEY_FIELDS, SCHEMAS
+from schema_extractor.stats import ExtractionRun, ExtractionStats
+from schema_extractor.ui_errors import MISSING_SCHEME, ErrorView, describe_error, needs_scheme
+from schema_extractor.ui_helpers import (
+    BACKEND_LABELS,
+    BEST_FOR,
+    EMPTY,
+    MODEL_OPTION_LABELS,
+    SCHEMA_LABELS,
+    RunStore,
+    cell,
+    changed_settings,
+    download_name,
+    field_label,
+    is_record_list,
+    join_words,
+    literal_markdown,
+    mcp_call_json,
+    mcp_client_config,
+    python_snippet,
+    repair_story,
+    schema_fields,
+    short_backend,
+    short_url,
+    timing_rows,
+    timing_summary,
+)
+from schema_extractor.ui_style import page_css, timing_bar_html, timing_segments
+
+SAMPLE_URL = "https://www.apple.com/newsroom/2025/01/apple-reports-first-quarter-results/"
+# Public earnings releases with verified golden values (see evals/dataset.py). Only pages
+# that allow automated browsers belong here; NVIDIA's investor site answers HTTP 403.
+SAMPLES = {
+    "Apple Q1 FY25": SAMPLE_URL,
+    "Apple Q4 FY25": "https://www.apple.com/newsroom/2025/10/apple-reports-fourth-quarter-results/",
+}
+# Headline fields shown as large tiles above the full result table.
+HIGHLIGHTS = {
+    "earnings": ("revenue", "net_income", "diluted_eps"),
+    "product": ("price", "currency", "in_stock"),
+}
+HOSTED = {
+    "claude": ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "claude-haiku-4-5", "Anthropic"),
+    "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-1.5-flash", "Google"),
+}
+RUN_KEY = "last_run"
+THEMES = ("Light", "Dark")
+
+SUBTITLE = (
+    "Paste a public web page, pick what to extract, and get **data validated by Pydantic**. "
+    "If the model's answer is empty or invalid, the agent reads the page again and repairs it."
+)
+READY_HINT = ("Ready to run: an Apple earnings release is filled in. Press **Extract structured "
+              "data**, or paste your own page.")
+EDIT_HINT = "Paste any public http(s) page, or pick a sample."
+URL_HELP = "Public http(s) pages only. Pages behind a login or on a private network are refused."
+MODEL_HELP = ("Ollama runs on this machine. Hosted models receive the page text and may incur "
+              "API charges.")
+THEME_HELP = "Switch between light and dark. Your inputs and last result are kept."
+THEME_HELP_RUNNING = "Available when the run finishes."
+RUNNING_POINTER = ":material/hourglass_top: Working… the result appears in the Result panel."
+EMPTY_LEAD = "What happens when you press **Extract structured data**:"
+VALID_HELP = "Every field passed Pydantic validation for this schema."
+EMPTY_TILE_HELP = "Not found on the page. The schema allows this field to be empty."
+MOSTLY_EMPTY_HELP = ("The schema's key fields are empty even after the agent looked again, so "
+                     "the page probably holds a different kind of data.")
+EMPTY_LEGEND = "— means the field wasn't found on the page."
+STALE_TEMPLATE = ("This is your previous result. Changed since it ran: {changes}. Press "
+                  "**Extract structured data** to update it.")
+
+# Applies a theme choice: Streamlit reads this localStorage key when the page loads.
+THEME_JS = """
+export default function(component) {
+  const { data } = component;
+  if (!data || (data.theme !== "Light" && data.theme !== "Dark")) return;
+  const key = `stActiveTheme-${window.location.pathname}-v2`;
+  window.localStorage.setItem(key, JSON.stringify(data.theme));
+  window.location.reload();
+}
+"""
+# Locks the inputs card and top bar while a run is in progress. CSS pointer-events alone
+# lets keyboard users press Extract again (a second, possibly paid run) or edit a field,
+# and any widget change makes Streamlit cancel the run. `inert` blocks focus and input.
+LOCK_JS = """
+export default function(component) {
+  const lock = Boolean(component.data && component.data.lock);
+  for (const el of document.querySelectorAll('.st-key-card_inputs, .st-key-topbar')) {
+    el.inert = lock;
+  }
+  if (lock && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+}
+"""
+
+
+@st.cache_resource
+def input_lock() -> Any:
+    return st.components.v2.component("schema_extractor_input_lock", js=LOCK_JS)
+
+
+@st.cache_resource
+def theme_applier() -> Any:
+    """Registered once per server, not on every rerun."""
+    return st.components.v2.component("schema_extractor_apply_theme", js=THEME_JS)
+
+
+@st.cache_resource
+def run_store() -> RunStore:
+    """Recent results, so switching theme (which reloads the page) keeps them."""
+    return RunStore(capacity=64)
+
+
+@st.cache_data(ttl=10, show_spinner=False)
+def ollama_status() -> str:
+    base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+    return ui_helpers.ollama_status(base_url, os.getenv("OLLAMA_MODEL", "qwen3:8b"))
+
+
+def ollama_model() -> str:
+    return os.getenv("OLLAMA_MODEL", "qwen3:8b")
+
+
+def model_id(backend: str) -> str:
+    if backend == "ollama":
+        return ollama_model()
+    _, env, default, _ = HOSTED[backend]
+    return os.getenv(env, default)
+
+
+# ---------- callbacks ----------
+
+
+def use_sample() -> None:
+    """Copy the picked sample into the URL box; samples are earnings releases."""
+    if picked := st.session_state.sample:
+        st.session_state.url = SAMPLES[picked]
+        st.session_state.schema_switched = st.session_state.schema != "earnings"
+        st.session_state.schema = "earnings"
+    st.session_state.sample = None
+
+
+def load_sample() -> None:
+    st.session_state.url = SAMPLE_URL
+    st.session_state.schema = "earnings"
+    st.session_state.pop("last_error", None)
+
+
+def set_url(url: str) -> None:
+    st.session_state.url = url
+    st.session_state.pop("input_error", None)
+
+
+def recheck_ollama() -> None:
+    ollama_status.clear()
+    st.session_state.pop("last_error", None)
+
+
+def start_run() -> None:
+    st.session_state.pending = True
+    for key in ("last_error", "input_error", RUN_KEY):
+        st.session_state.pop(key, None)
+    # A crashed run must never leave an older result looking current, even after a reload.
+    st.query_params.pop("run", None)
+
+
+def snapshot() -> dict[str, Any]:
+    """What a reload must bring back: the inputs as they are now, the result and any error."""
+    state = st.session_state
+    return {"inputs": current_settings(), RUN_KEY: state.get(RUN_KEY),
+            "last_error": state.get("last_error"), "input_error": state.get("input_error")}
+
+
+def request_theme() -> None:
+    st.session_state.pending_theme = THEMES[1] if st.session_state.dark_mode else THEMES[0]
+    # The theme applies on reload, which starts a new session; the URL carries this back.
+    st.query_params["run"] = run_store().put(snapshot())
+
+
+# ---------- page setup ----------
+
+
+def restore_from_url() -> None:
+    """Bring back what a theme switch (page reload) carried in the URL, once per session."""
+    state = st.session_state
+    if state.get("restore_checked"):
+        return
+    state.restore_checked = True
+    saved = run_store().get(st.query_params.get("run"))
+    if saved is None:
+        st.query_params.pop("run", None)
+        return
+    state.url, state.schema, state.backend = saved["inputs"]
+    for key in (RUN_KEY, "last_error", "input_error"):
+        if saved.get(key) is not None:
+            state[key] = saved[key]
+
+
+def current_settings() -> tuple[str, str, str]:
+    state = st.session_state
+    return (state.url.strip(), state.schema, state.backend)
+
+
+def is_stale(run: dict[str, Any] | None) -> bool:
+    return bool(run) and (run["url"], run["schema"], run["backend"]) != current_settings()
+
+
+# ---------- top bar ----------
+
+
+def render_topbar(running: bool) -> None:
+    with st.container(horizontal=True, horizontal_alignment="distribute",
+                      vertical_alignment="center", key="topbar"):
+        with st.container(width="stretch", gap="small", key="brand"):
+            st.title("Schema Extractor", anchor=False)
+            st.markdown(SUBTITLE)
+        with st.container(horizontal=True, width="content", vertical_alignment="center",
+                          gap="medium"):
+            with st.popover("Use from Claude or Cursor", icon=":material/hub:", type="tertiary"):
+                st.markdown("**Run it as an MCP server**")
+                st.caption("The same extractor is an MCP tool for Claude Desktop, Cursor, "
+                           "Claude Code and Codex.")
+                st.code("python -m schema_extractor.server", language="bash")
+                st.code(mcp_client_config(st.session_state.backend), language="json")
+                st.caption("Tools: `extract_structured(url, schema, backend)` · "
+                           "`extract_news_with_selectors(url, backend)` · `list_schemas()`. "
+                           "Setup for each client is in the README.")
+            st.toggle("Dark mode", key="dark_mode", on_change=request_theme,
+                      help=THEME_HELP_RUNNING if running else THEME_HELP)
+
+
+# ---------- inputs ----------
+
+
+def render_readiness(backend: str) -> None:
+    if backend == "ollama":
+        model = ollama_model()
+        status = ollama_status()
+        if status == "ok":
+            st.caption(f":material/check_circle: Ollama is running · {literal_markdown(model)} "
+                       "installed · free")
+        elif status == "missing_model":
+            st.caption(f":material/download: Ollama is running, but {literal_markdown(model)} "
+                       f"isn't installed. Run `ollama pull {model}`.")
+        else:
+            st.caption(":material/error: Ollama isn't running. Start it with `ollama serve`, "
+                       "then press Extract.")
+        return
+    key, _, _, account = HOSTED[backend]
+    if os.getenv(key):
+        st.caption(f":material/cloud: Uses {literal_markdown(model_id(backend))}.")
+    else:
+        st.caption(f":material/key: No `{key}` found. Add it to `.env` and restart the app.")
+    st.warning(f"{short_backend(backend)} (hosted) may incur API charges on your {account} "
+               "account. Nothing is sent until you press **Extract structured data**.",
+               icon=":material/payments:")
+
+
+def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
+    """The inputs card; returns the slot under the button for input-validation errors."""
+    state = st.session_state
+    with st.container(border=True, key="card_inputs"):
+        st.markdown("#### Try it", anchors=False)
+        at_sample = state.url == SAMPLE_URL and state.schema == "earnings"
+        st.caption(READY_HINT if at_sample else EDIT_HINT)
+        st.text_input("Web page address", key="url", type="url", icon=":material/link:",
+                      placeholder="https://investor.example.com/news/q3-results", help=URL_HELP)
+        st.pills("Or try a sample", options=list(SAMPLES), key="sample", on_change=use_sample,
+                 format_func=lambda name: f"{name} earnings")
+        schema_col, backend_col = st.columns(2)
+        schema = schema_col.selectbox("What to extract", options=list(SCHEMAS), key="schema",
+                                      format_func=SCHEMA_LABELS.get)
+        backend = backend_col.selectbox("Model", options=list(BACKEND_LABELS), key="backend",
+                                        format_func=MODEL_OPTION_LABELS.get, help=MODEL_HELP)
+        fields = schema_fields(SCHEMAS[schema])
+        leaves = [row["Field"] for row in fields if not row["Type"].startswith("List of ")]
+        st.caption(f"Best for {BEST_FOR[schema]}. You'll get: " + ", ".join(leaves))
+        render_readiness(backend)
+        st.button("Extract structured data", key="extract", type="primary",
+                  icon=":material/auto_awesome:", width="stretch", on_click=start_run)
+        if not running and backend == "ollama":
+            st.caption("Usually 5–15 s for a single page on this machine. Nothing is sent to a "
+                       "model until you press the button.")
+        elif not running:  # while running, a pointer is drawn below the (dimmed) card instead
+            st.caption(f"Sends the page text to {short_backend(backend)}. May incur API charges.")
+        return st.container()
+
+
+def render_input_error(slot: st.delta_generator.DeltaGenerator) -> None:
+    state = st.session_state
+    if not (error := state.get("input_error")):
+        return
+    if error["url"] != state.url.strip():  # fixed by hand: the message no longer applies
+        state.pop("input_error")
+        return
+    with slot:
+        st.error(error["message"], icon=":material/error:")
+        if fix := error.get("fix"):
+            st.button(f"Use {literal_markdown(fix)}", type="tertiary",
+                      icon=":material/auto_fix_high:", on_click=set_url, args=(fix,))
+
+
+# ---------- running ----------
+
+
+async def drive(url: str, schema: str, backend: str, clock: Any) -> ExtractionRun:
+    """Run the extraction on this thread while a clock ticks in the status box."""
+    started = time.perf_counter()
+    # Looked up at call time so tests can replace the extractor.
+    task = asyncio.ensure_future(extractor.extract_with_stats(url, schema=schema, backend=backend))
+    while not task.done():
+        clock.html(f'<div class="se-clock">{time.perf_counter() - started:.1f} s</div>')
+        await asyncio.wait({task}, timeout=0.25)
+    return task.result()
+
+
+def run_extraction() -> None:
+    """Validate the inputs, run once, store the outcome, then rerun to show it."""
+    state = st.session_state
+    # Cleared first: the controls are already locked for this run, and an unexpected crash
+    # below must not leave them locked for good.
+    state.pending = False
+    url, schema, backend = current_settings()
+    if not url:
+        state.input_error = {"message": "Enter a public page URL first.", "url": url}
+    elif needs_scheme(url):
+        state.input_error = {"message": MISSING_SCHEME, "fix": f"https://{url}", "url": url}
+    else:
+        started = time.perf_counter()
+        label = SCHEMA_LABELS[schema]
+        with st.status(f"Extracting with {BACKEND_LABELS[backend]}…", expanded=True,
+                       state="running"):
+            clock = st.empty()
+            st.markdown(f"1. Loading the page in a browser  \n2. Asking "
+                        f"{literal_markdown(model_id(backend))} to fill {label}  \n3. Validating "
+                        "with Pydantic  \n4. If rejected, retrying with the reason")
+            try:
+                run = asyncio.run(drive(url, schema, backend, clock))
+            except (ValueError, RuntimeError, TimeoutError) as exc:
+                state.last_error = {"view": describe_error(exc, backend, schema),
+                                    "settings": (url, schema, backend)}
+                state.error_toast = True
+            else:
+                state[RUN_KEY] = {
+                    "url": url, "schema": schema, "backend": backend,
+                    "elapsed": time.perf_counter() - started,
+                    "output": run.output.model_dump(mode="json"),
+                    "json": run.output.model_dump_json(indent=2),
+                    "stats": run.stats,
+                    "finished_at": datetime.now(),
+                }
+                st.query_params["run"] = run_store().put(snapshot())
+                state.success_toast = True
+    st.rerun()
+
+
+# ---------- result ----------
+
+
+def render_error(error: ErrorView) -> None:
+    st.error(error.message, icon=":material/error:")
+    if error.hint:
+        st.caption(error.hint)
+    if error.code:
+        st.code(error.code, language="bash")
+    if error.action == "sample":
+        st.button("Try the Apple sample instead", icon=":material/restart_alt:", type="tertiary",
+                  on_click=load_sample)
+    elif error.action == "recheck":
+        st.button("Check again", icon=":material/refresh:", type="tertiary",
+                  on_click=recheck_ollama)
+
+
+def render_empty(schema: str, backend: str) -> None:
+    st.caption(EMPTY_LEAD)
+    st.markdown(
+        ":gray-badge[1 · Load] A real browser opens the page.  \n"
+        f":violet-badge[2 · Extract] {short_backend(backend)} fills {SCHEMA_LABELS[schema]}.  \n"
+        ":green-badge[3 · Validate] Pydantic checks every field.  \n"
+        ":orange-badge[4 · Repair] Empty or invalid? The reason goes back to the model, up to "
+        "3 retries."
+    )
+    st.markdown("**Fields you'll get**")
+    st.dataframe(
+        schema_fields(SCHEMAS[schema]),
+        hide_index=True,
+        column_config={"Required": st.column_config.CheckboxColumn("Required"),
+                       "Description": st.column_config.TextColumn(width="large")},
+    )
+
+
+def mostly_empty(run: dict[str, Any]) -> bool:
+    """Every key field is still empty: the page likely holds another kind of data."""
+    keys = KEY_FIELDS.get(run["schema"], ())
+    return bool(keys) and len(extractor.missing_key_fields(run["schema"], run["output"])) == len(keys)
+
+
+def render_highlights(schema: str, output: dict[str, Any]) -> bool:
+    """Headline tiles; returns whether any of them is empty."""
+    names = [name for name in HIGHLIGHTS.get(schema, ()) if name in output]
+    any_empty = False
+    # Equal-width tiles; st.columns stacks them full-width on narrow screens.
+    for column, name in zip(st.columns(len(names)) if names else [], names):
+        value = cell(output[name])
+        any_empty |= value == EMPTY
+        column.metric(field_label(name), literal_markdown(value), border=True,
+                      help=EMPTY_TILE_HELP if value == EMPTY else None)
+    return any_empty
+
+
+def render_tables(output: dict[str, Any]) -> None:
+    scalars = [
+        {"Field": field_label(key), "Value": cell(value)}
+        for key, value in output.items()
+        if not is_record_list(value)
+    ]
+    if scalars:
+        st.dataframe(
+            scalars,
+            hide_index=True,
+            column_config={"Field": st.column_config.TextColumn(width="small")},
+        )
+    for key, value in output.items():
+        if is_record_list(value):
+            st.markdown(f"**{field_label(key)}** · {len(value)} rows", anchors=False)
+            rows = [{field_label(col): cell(item) for col, item in rec.items()} for rec in value]
+            st.dataframe(rows, hide_index=True)
+
+
+def render_timing(stats: ExtractionStats, backend: str) -> None:
+    """Where the run's time went: a bar, the summary line and the full table."""
+    label = short_backend(backend)
+    st.markdown("**:material/timeline: Where the time went**")
+    st.html(timing_bar_html(timing_segments(stats)))
+    st.caption(f":material/timer: {timing_summary(stats, label)}")
+    if story := repair_story(stats):
+        st.info(story, icon=":material/autorenew:")
+    with st.expander("Timing breakdown", icon=":material/timer:", expanded=stats.retries > 0):
+        st.dataframe(
+            timing_rows(stats, label),
+            hide_index=True,
+            column_config={"Details": st.column_config.TextColumn(width="large")},
+        )
+        model = f"Model: {literal_markdown(stats.model_name)}. " if stats.model_name else ""
+        st.caption(
+            f"{model}Model times are measured by Pydantic AI for each request. A retry "
+            "sends the whole page again, so it costs time and input tokens."
+        )
+
+
+def render_result(run: dict[str, Any]) -> None:
+    output: dict[str, Any] = run["output"]
+    stats: ExtractionStats | None = run.get("stats")
+    filled = sum(cell(value) != EMPTY for value in output.values())
+    with st.container(key="result_body"):
+        ran_with = (run["url"], run["schema"], run["backend"])
+        if changes := changed_settings(ran_with, current_settings()):
+            st.warning(STALE_TEMPLATE.format(changes=join_words(changes)),
+                       icon=":material/history:")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.badge(f"Validated against {SCHEMAS[run['schema']].__name__}",
+                     icon=":material/verified:", color="green", help=VALID_HELP)
+            if mostly_empty(run):
+                st.badge(f"Mostly empty · {filled} of {len(output)} fields found",
+                         icon=":material/warning:", color="orange", help=MOSTLY_EMPTY_HELP)
+            elif stats and stats.retries:
+                noun = "retry" if stats.retries == 1 else "retries"
+                st.badge(f"Self-repaired · {stats.retries} {noun}", icon=":material/autorenew:",
+                         color="violet")
+            else:
+                st.badge("Passed on first try", icon=":material/check:", color="gray")
+        if mostly_empty(run):
+            st.caption(f":material/lightbulb: This page may not contain {SCHEMA_LABELS[run['schema']]} "
+                       f"data. Try another schema (this one is best for {BEST_FOR[run['schema']]}).")
+        model = f" · {literal_markdown(stats.model_name)}" if stats and stats.model_name else ""
+        st.caption(f"{filled} of {len(output)} fields filled · {run['elapsed']:.1f} s · "
+                   f"{BACKEND_LABELS[run['backend']]}{model}")
+        st.link_button(f"Source: {literal_markdown(short_url(run['url']))}", run["url"],
+                       type="tertiary", icon=":material/open_in_new:", help="Open the source page")
+        if render_highlights(run["schema"], output):
+            st.caption(EMPTY_LEGEND)
+        if stats:
+            render_timing(stats, run["backend"])
+        fields_tab, json_tab, code_tab = st.tabs(
+            [":material/table: Fields", ":material/data_object: JSON", ":material/code: Use in code"])
+        with fields_tab:
+            render_tables(output)
+        with json_tab:
+            st.code(run["json"], language="json")
+        with code_tab:
+            st.caption("Same extraction from an MCP client:")
+            st.code(mcp_call_json(*ran_with), language="json")
+            st.caption("Or from Python:")
+            st.code(python_snippet(*ran_with), language="python")
+
+
+def current_error() -> bool:
+    """An extraction error is shown only while the page, schema and model are unchanged."""
+    state = st.session_state
+    error = state.get("last_error")
+    if error and error["settings"] != current_settings():
+        state.pop("last_error")
+        return False
+    return bool(error)
+
+
+def render_result_card(running: bool) -> None:
+    state = st.session_state
+    last_run: dict[str, Any] | None = state.get(RUN_KEY)
+    with st.container(border=True, key="card_result"):
+        with st.container(horizontal=True, horizontal_alignment="distribute",
+                          vertical_alignment="center"):
+            st.markdown("#### Result", anchors=False)
+            if last_run and not running:
+                st.download_button(
+                    "Download JSON", data=last_run["json"],
+                    file_name=download_name(last_run["schema"], last_run["url"],
+                                            last_run.get("finished_at") or datetime.now()),
+                    mime="application/json", icon=":material/download:", type="tertiary",
+                    on_click="ignore",
+                )
+        if running:
+            run_extraction()
+        elif current_error():
+            render_error(state.last_error["view"])
+            render_empty(state.schema, state.backend)
+        elif last_run:
+            render_result(last_run)
+        else:
+            render_empty(state.schema, state.backend)
+        with st.expander("How it works and what is sent where", icon=":material/info:"):
+            st.markdown(
+                "1. **Fetch:** Playwright loads the page and keeps its visible text.\n"
+                "2. **Extract:** the model fills in the schema you chose.\n"
+                "3. **Validate:** Pydantic checks types and required fields.\n"
+                "4. **Repair:** if the answer is empty or invalid, a `ModelRetry` sends the "
+                "reason back to the model, up to 3 times.\n\n"
+                "Ollama runs on this machine; hosted models receive the page text. Page and "
+                "model text is shown as plain text, never as HTML."
+            )
+
+
+def show_toasts() -> None:
+    state = st.session_state
+    if state.pop("schema_switched", False):
+        st.toast("Sample loaded. Switched to Earnings report to match it.",
+                 icon=":material/swap_horiz:")
+    if state.pop("error_toast", False):
+        st.toast("Extraction failed. Details in the Result panel.", icon=":material/error:")
+    if state.pop("success_toast", False) and (run := state.get(RUN_KEY)):
+        stats: ExtractionStats | None = run.get("stats")
+        filled = sum(cell(value) != EMPTY for value in run["output"].values())
+        if mostly_empty(run):
+            st.toast(f"Only {filled} of {len(run['output'])} fields found. This page may not "
+                     f"contain {SCHEMA_LABELS[run['schema']]} data.", icon=":material/warning:")
+        elif stats and stats.retries:
+            st.toast(f"Self-repaired and validated in {run['elapsed']:.1f} s "
+                     f"({len(stats.model_calls)} calls)", icon=":material/autorenew:")
+        else:
+            st.toast(f"Validated {filled} of {len(run['output'])} fields in "
+                     f"{run['elapsed']:.1f} s", icon=":material/verified:")
+
+
+# ---------- page ----------
+
+st.set_page_config(page_title="Schema Extractor", page_icon=":material/data_object:", layout="wide")
+st.session_state.setdefault("url", SAMPLE_URL)
+st.session_state.setdefault("schema", "earnings")
+st.session_state.setdefault("backend", "ollama")
+restore_from_url()
+
+pending_theme = st.session_state.pop("pending_theme", None)
+if pending_theme not in THEMES:
+    pending_theme = None
+    st.session_state.dark_mode = st.context.theme.type == "dark"
+running = bool(st.session_state.get("pending"))
+mode = st.context.theme.type if st.context.theme.type in ("light", "dark") else None
+stale = is_stale(st.session_state.get(RUN_KEY))
+st.html(f"<style>{page_css(mode, stale=stale, running=running)}</style>")
+input_lock()(data={"lock": running}, key="input_lock")
+if pending_theme:
+    theme_applier()(data={"theme": pending_theme}, key="apply_theme")
+
+render_topbar(running)
+inputs_col, result_col = st.columns([5, 7], gap="large")
+with inputs_col:
+    input_slot = render_inputs(running)
+    if running:
+        st.caption(RUNNING_POINTER)
+with result_col:
+    render_result_card(running)
+render_input_error(input_slot)
+show_toasts()

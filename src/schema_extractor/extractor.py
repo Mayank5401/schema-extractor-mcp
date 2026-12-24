@@ -10,6 +10,7 @@ import ipaddress
 import os
 import re
 import socket
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
@@ -20,7 +21,15 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Route, TimeoutError as PlaywrightTimeoutError
 
 from .models import get_model
-from .schemas import SCHEMAS
+from .schemas import KEY_FIELDS, SCHEMAS
+from .stats import (
+    ExtractionRun,
+    ExtractionStats,
+    collecting_fetch_steps,
+    mark_step,
+    model_calls,
+    model_name,
+)
 
 SYSTEM_PROMPT = (
     "You extract structured data from web pages. You are given the visible text and the "
@@ -31,6 +40,15 @@ SYSTEM_PROMPT = (
 )
 DEFAULT_PAGE_TIMEOUT_MS = 30_000
 _tracing_configured = False
+
+
+class PageFetchError(RuntimeError):
+    """The page responded with an HTTP error status."""
+
+    def __init__(self, status: int, url: str) -> None:
+        self.status = status
+        self.url = url
+        super().__init__(f"Page fetch failed with HTTP {status}: {url}")
 
 
 def _page_timeout_ms() -> int:
@@ -146,6 +164,7 @@ async def _open_page(url: str) -> AsyncGenerator[Page, None]:
     timeout_ms = _page_timeout_ms()
     from playwright.async_api import async_playwright
 
+    started = time.perf_counter()
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         try:
@@ -155,6 +174,7 @@ async def _open_page(url: str) -> AsyncGenerator[Page, None]:
                 "**/*", lambda route: _guard_request(route, blocked_requests)
             )
             page = await context.new_page()
+            started = mark_step("Start browser", started)
             try:
                 response = await page.goto(
                     url, wait_until="domcontentloaded", timeout=timeout_ms
@@ -169,16 +189,20 @@ async def _open_page(url: str) -> AsyncGenerator[Page, None]:
                         f"Blocked unsafe browser request: {blocked_requests[0]}"
                     ) from exc
                 raise RuntimeError(f"Could not load page {url}: {exc}") from exc
+            started = mark_step("Load page", started)
             if blocked_requests:
                 raise RuntimeError(f"Blocked unsafe browser request: {blocked_requests[0]}")
             if response is not None and response.status >= 400:
-                raise RuntimeError(f"Page fetch failed with HTTP {response.status}: {url}")
+                raise PageFetchError(response.status, url)
             await page.wait_for_timeout(750)
+            mark_step("Let page settle", started)
             yield page
             if blocked_requests:
                 raise RuntimeError(f"Blocked unsafe browser request: {blocked_requests[0]}")
         finally:
+            closing = time.perf_counter()
             await browser.close()
+            mark_step("Close browser", closing)
 
 
 async def _page_content(
@@ -222,7 +246,9 @@ async def _page_content(
 async def fetch_page(url: str, max_chars: int = 40_000) -> str:
     """Render a public page and return visible text plus cleaned, relevant HTML."""
     async with _open_page(url) as page:
+        started = time.perf_counter()
         content, _ = await _page_content(page, max_chars)
+        mark_step("Read page content", started)
     return content
 
 
@@ -243,11 +269,24 @@ def _looks_empty(data: dict) -> bool:
     return not data or all(_is_missing(value) for value in data.values())
 
 
+def missing_key_fields(schema: str, data: dict) -> list[str]:
+    """The schema's key fields that are empty in `data`, in schema order."""
+    return [name for name in KEY_FIELDS.get(schema, ()) if _is_missing(data.get(name))]
+
+
 async def extract(url: str, schema: str = "news", backend: str | None = None) -> BaseModel:
     """Extract `schema` data from `url` using `backend`, with self-repair on failure."""
+    return (await extract_with_stats(url, schema=schema, backend=backend)).output
+
+
+async def extract_with_stats(
+    url: str, schema: str = "news", backend: str | None = None
+) -> ExtractionRun:
+    """Like `extract`, but also report how long each step took and the tokens used."""
     if schema not in SCHEMAS:
         raise ValueError(f"Unknown schema {schema!r}. Options: {list(SCHEMAS)}")
 
+    started = time.perf_counter()
     _configure_tracing()
     output_type = SCHEMAS[schema]
 
@@ -258,18 +297,47 @@ async def extract(url: str, schema: str = "news", backend: str | None = None) ->
         retries=3,  # self-repair: a raised ModelRetry below is fed back and retried
     )
 
+    key_fields = KEY_FIELDS.get(schema, ())
+    asked_for_key_fields = False
+
     @agent.output_validator
     def _non_empty(output: BaseModel) -> BaseModel:
-        if _looks_empty(output.model_dump()):
+        nonlocal asked_for_key_fields
+        data = output.model_dump()
+        if _looks_empty(data):
             raise ModelRetry(
                 "The extraction came back empty. Re-inspect the HTML, locate the repeating "
                 "elements that actually hold the data, and extract them again."
             )
+        missing = missing_key_fields(schema, data)
+        # Ask once: a page that holds other kinds of data won't improve with more retries.
+        if key_fields and len(missing) == len(key_fields) and not asked_for_key_fields:
+            asked_for_key_fields = True
+            raise ModelRetry(
+                f"These key fields came back empty: {', '.join(missing)}. Look through the "
+                "visible text and tables again and fill any that are on the page. If the "
+                "page really does not contain them, return null for them again."
+            )
         return output
 
-    page = await fetch_page(url)
+    set_up = time.perf_counter()
+    with collecting_fetch_steps() as fetch_steps:
+        page = await fetch_page(url)
+    fetched = time.perf_counter()
     result = await agent.run(f"Extract `{schema}` data from this page:\n\n{page}")
-    return result.output
+    finished = time.perf_counter()
+
+    messages = result.all_messages()
+    stats = ExtractionStats(
+        model_name=model_name(messages),
+        setup_seconds=set_up - started,
+        fetch_steps=fetch_steps,
+        fetch_seconds=fetched - set_up,
+        agent_seconds=finished - fetched,
+        total_seconds=finished - started,
+        model_calls=model_calls(messages),
+    )
+    return ExtractionRun(output=result.output, stats=stats)
 
 
 if __name__ == "__main__":  # quick manual run: python -m schema_extractor.extractor <url>
