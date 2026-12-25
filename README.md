@@ -36,6 +36,8 @@ python -m schema_extractor.extractor https://example.com
 
 ## Try the local demo UI
 
+![Schema Extractor demo UI: a news extraction from blog.python.org with Claude Haiku, showing the validated result, where the time went, and the timing breakdown](docs/screenshots/demo-ui.png)
+
 Install the optional UI dependency and start Streamlit from the project root:
 
 ```bash
