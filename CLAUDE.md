@@ -54,6 +54,9 @@ hosted Claude / Gemini.
 - Custom schemas (`custom.py`): caller-defined fields become a Pydantic model; exposed as the
   `extract_custom` MCP tool and a table editor in the UI. Required fields must hold
   non-blank values, so empty ones trigger self-repair.
+- Optional side-by-side model comparison in the UI (off by default; `compare.py`): both models
+  run at once on the same page, each with its own errors, plus a field-by-field agreement
+  table. The single-model flow is unchanged when the toggle is off.
 
 ## Stack
 
@@ -73,6 +76,6 @@ configurable navigation timeout, and optional Logfire instrumentation are implem
 The evaluation suite uses five public earnings releases with golden field values. News
 listing extraction also supports cached CSS selectors that self-repair when stale. The
 Streamlit demo UI (`streamlit run src/schema_extractor/ui.py`) is merged.
-Custom schemas are implemented. In progress: an optional side-by-side model comparison and CI. Publishing to PyPI and recording the demo
+Custom schemas and the optional model comparison are implemented. In progress: CI. Publishing to PyPI and recording the demo
 remain external release/demo work; do not publish or incur hosted-model charges without
 explicit approval.

@@ -60,6 +60,11 @@ Open the local address Streamlit prints (usually `http://127.0.0.1:8501`).
   in a table: a name, a type (text, number, integer, boolean, list of text), whether it is
   required, and an optional hint for the model. Required fields that come back empty make
   the agent retry.
+- **Compare with a second model** (optional, off by default). Turn it on to pick a second
+  model; Extract then runs both at the same time on the same page. The Result card shows
+  each model's outcome, time and tokens side by side, a field-by-field table of where they
+  agree, and each model's JSON. If one model fails, the other's answer is still shown.
+  Leave it off to use a single model.
 - **Result** (right card). Before a run it previews the four stages (load, extract,
   validate, repair) and the schema's fields. During a run a clock ticks and the inputs are
   locked, so a stray click cannot cancel it. Afterwards it shows only data that passed
@@ -141,6 +146,7 @@ content are excluded.
 | `src/schema_extractor/models.py` | backend factory: ollama / claude / gemini |
 | `src/schema_extractor/schemas.py` | Pydantic output schemas (add yours here) |
 | `src/schema_extractor/custom.py` | caller-defined schemas built from a field list |
+| `src/schema_extractor/compare.py` | field-by-field comparison of two models' answers |
 | `src/schema_extractor/extractor.py` | the agent, Playwright fetch, self-repair loop |
 | `src/schema_extractor/selectors.py` | reusable CSS selector cache and repair |
 | `src/schema_extractor/server.py` | the MCP server |

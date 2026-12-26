@@ -211,7 +211,7 @@ BEST_FOR = {
     "financial_table": "a page with one financial table",
     "custom": "any page, with fields you define",
 }
-SETTING_NAMES = ("page", "schema", "model", "fields")
+SETTING_NAMES = ("page", "schema", "model", "fields", "second model")
 
 
 def short_backend(backend: str) -> str:

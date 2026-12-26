@@ -90,6 +90,7 @@ def page_css(mode: Mode, *, stale: bool = False, running: bool = False) -> str:
 @keyframes se-grow {{ from {{ transform: scaleX(0); }} to {{ transform: scaleX(1); }} }}
 .se-clock {{ font: 700 2rem/1 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; letter-spacing: -.02em; }}
+.se-clock.se-pair {{ font-size: 1.25rem; line-height: 1.4; }}
 @media (prefers-reduced-motion: reduce) {{ .se-seg {{ animation: none; }} }}
 """
     if running:

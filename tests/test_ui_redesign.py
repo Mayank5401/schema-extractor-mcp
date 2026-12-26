@@ -70,7 +70,8 @@ def test_stale_result_names_what_changed(monkeypatch):
 
 def test_theme_toggle_is_present_and_does_not_shift_test_indexes(monkeypatch):
     app = _app(monkeypatch, [])
-    assert [t.label for t in app.toggle] == ["Dark mode"]
+    assert [t.label for t in app.toggle] == ["Dark mode", "Compare with a second model"]
+    assert not app.toggle[1].value  # one model unless the user opts in
     assert app.button[0].label == "Extract structured data"
     assert app.selectbox[0].value == "earnings" and app.selectbox[1].value == "ollama"
 
