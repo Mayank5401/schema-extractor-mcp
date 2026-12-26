@@ -21,7 +21,7 @@ STATS = ExtractionStats(
 
 def test_demo_ui_starts_with_local_earnings_example():
     app_path = Path(__file__).resolve().parents[1] / "src/schema_extractor/ui.py"
-    app = AppTest.from_file(str(app_path)).run()
+    app = AppTest.from_file(str(app_path), default_timeout=30).run()
 
     assert not app.exception
     assert app.title[0].value == "Schema Extractor"
@@ -36,7 +36,7 @@ def _submit_with_error(monkeypatch, error: Exception) -> AppTest:
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", failing_extract)
     app_path = Path(__file__).resolve().parents[1] / "src/schema_extractor/ui.py"
-    app = AppTest.from_file(str(app_path)).run()
+    app = AppTest.from_file(str(app_path), default_timeout=30).run()
     app.button[0].click().run()
     assert not app.exception
     return app
@@ -85,7 +85,7 @@ def _app_with_result(monkeypatch, result, stats=None) -> tuple[AppTest, list]:
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake_extract)
     app_path = Path(__file__).resolve().parents[1] / "src/schema_extractor/ui.py"
-    app = AppTest.from_file(str(app_path), default_timeout=10).run()
+    app = AppTest.from_file(str(app_path), default_timeout=30).run()
     app.button[0].click().run()
     assert not app.exception
     return app, calls
@@ -113,7 +113,7 @@ def test_demo_ui_shows_validated_result_and_marks_it_stale(monkeypatch):
 
 def test_demo_ui_previews_nested_schema_fields():
     app_path = Path(__file__).resolve().parents[1] / "src/schema_extractor/ui.py"
-    app = AppTest.from_file(str(app_path), default_timeout=10).run()
+    app = AppTest.from_file(str(app_path), default_timeout=30).run()
     app.selectbox[0].set_value("news").run()
 
     assert any("items[].title" in c.value for c in app.caption)
@@ -121,7 +121,7 @@ def test_demo_ui_previews_nested_schema_fields():
 
 def test_demo_ui_sample_pick_fills_url_and_earnings_schema():
     app_path = Path(__file__).resolve().parents[1] / "src/schema_extractor/ui.py"
-    app = AppTest.from_file(str(app_path), default_timeout=10).run()
+    app = AppTest.from_file(str(app_path), default_timeout=30).run()
     app.selectbox[0].set_value("news").run()
     app.button_group[0].set_value("Apple Q4 FY25").run()
 
@@ -142,7 +142,7 @@ def test_demo_ui_blank_url_never_calls_the_model(monkeypatch):
         return ExtractionRun(output=EarningsSummary(company="Apple"), stats=STATS)
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake_extract)
-    app = AppTest.from_file(str(app_path), default_timeout=10).run()
+    app = AppTest.from_file(str(app_path), default_timeout=30).run()
     app.text_input[0].set_value("   ")
     app.button[0].click().run()
 

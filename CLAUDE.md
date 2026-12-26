@@ -60,7 +60,7 @@ hosted Claude / Gemini.
 
 ## Stack
 
-Python ≥3.10, Pydantic AI, Playwright, `mcp` (FastMCP), pydantic-evals, Logfire (optional),
+Python ≥3.11 (current Pydantic AI 2.x and Streamlit need it), Pydantic AI, Playwright, `mcp` (FastMCP), pydantic-evals, Logfire (optional),
 pytest. Target **public** finance / investor-relations pages only.
 
 ## Conventions
@@ -76,6 +76,8 @@ configurable navigation timeout, and optional Logfire instrumentation are implem
 The evaluation suite uses five public earnings releases with golden field values. News
 listing extraction also supports cached CSS selectors that self-repair when stale. The
 Streamlit demo UI (`streamlit run src/schema_extractor/ui.py`) is merged.
-Custom schemas and the optional model comparison are implemented. In progress: CI. Publishing to PyPI and recording the demo
+Custom schemas, the optional model comparison and CI (GitHub Actions: offline tests on
+Python 3.11–3.14, package build, `twine check`, and an MCP stdio smoke test of the wheel's
+`schema-extractor-mcp` command) are implemented. Publishing to PyPI and recording the demo
 remain external release/demo work; do not publish or incur hosted-model charges without
 explicit approval.

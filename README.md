@@ -14,6 +14,8 @@ URL + Pydantic schema ──▶ [Playwright fetch] ──▶ [LLM extract] ─�
 
 ## Quickstart
 
+Requires Python 3.11 or newer.
+
 ```bash
 # 1. Install
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
@@ -36,7 +38,7 @@ python -m schema_extractor.extractor https://example.com
 
 ## Try the local demo UI
 
-![Schema Extractor demo UI: a news extraction from blog.python.org with Claude Haiku, showing the validated result, where the time went, and the timing breakdown](docs/screenshots/demo-ui.png)
+![Schema Extractor demo UI: a news extraction from blog.python.org with Claude Haiku, showing the validated result, where the time went, and the timing breakdown](https://raw.githubusercontent.com/Mayank5401/schema-extractor-mcp/main/docs/screenshots/demo-ui.png)
 
 Install the optional UI dependency and start Streamlit from the project root:
 
@@ -90,7 +92,7 @@ while debugging.
 ## Run as an MCP server (Claude Desktop / Cursor)
 
 ```bash
-python -m schema_extractor.server
+python -m schema_extractor.server     # or the installed command: schema-extractor-mcp
 ```
 
 Add it to your MCP client with `mcp-config.example.json` (point `command` at your venv's
@@ -154,13 +156,33 @@ content are excluded.
 | `examples/demo_repair.py` | deterministic offline repair demo |
 | `CLAUDE.md` | project brief — Claude Code / Cursor read this automatically |
 
-## Package release check
-
-Build and inspect the wheel before publishing:
+## Tests and CI
 
 ```bash
-python -m pip wheel --no-deps --wheel-dir dist .
+pip install -e ".[dev,demo,evals]"
+python -m pytest -q
 ```
 
+The tests are offline: the browser and the models are faked, so they need no Ollama, API
+key or Playwright browser, and they never call a hosted model. GitHub Actions
+(`.github/workflows/ci.yml`) runs them on Python 3.11–3.14 for every pull request and push
+to `main`, runs the offline self-repair demo, and builds the package. The build job checks
+the metadata with `twine check --strict`, installs the wheel in a clean environment and
+starts the `schema-extractor-mcp` command to confirm it lists its MCP tools.
+
+## Package release check
+
+Build and check the sdist and wheel locally (this publishes nothing):
+
+```bash
+pip install build twine
+python -m build
+python -m twine check --strict dist/*
+```
+
+The sdist contains only the paths listed in `pyproject.toml`
+(`[tool.hatch.build.targets.sdist]`), plus `pyproject.toml`, `.gitignore` and `PKG-INFO`.
+Whole directories are listed (`src/schema_extractor`, `tests`), so any file in them that
+git does not ignore is packaged too; keep scratch files elsewhere.
 Publishing requires a configured PyPI account and an explicit release; it is not part of
-the local build.
+the local build or of CI.

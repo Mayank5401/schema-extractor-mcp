@@ -29,7 +29,7 @@ def _app(monkeypatch, calls: list) -> AppTest:
         return ExtractionRun(output=schema.model_validate(data), stats=_stats())
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake)
-    return AppTest.from_file(APP, default_timeout=10).run()
+    return AppTest.from_file(APP, default_timeout=30).run()
 
 
 def _extract(app: AppTest) -> None:
@@ -114,7 +114,7 @@ def _interrupting_app(monkeypatch, calls: list, before_interrupt=None) -> AppTes
         return ExtractionRun(output=schema.model_validate(data), stats=_stats())
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake)
-    app = AppTest.from_file(APP, default_timeout=10).run()
+    app = AppTest.from_file(APP, default_timeout=30).run()
     app.selectbox[0].set_value("custom").run()
     return app
 

@@ -46,6 +46,9 @@ async def main() -> None:
 
     print(result.model_dump_json(indent=2))
     print(f"Model attempts: {attempts}")
+    # CI runs this demo: fail loudly unless the blank first answer was actually repaired.
+    if attempts != 2:
+        raise SystemExit(f"Expected one repair (2 model attempts), got {attempts}.")
 
 
 if __name__ == "__main__":

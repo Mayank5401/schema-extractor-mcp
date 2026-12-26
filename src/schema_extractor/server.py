@@ -79,5 +79,10 @@ def list_schemas() -> list[str]:
     return list(SCHEMAS)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Run the MCP server over stdio (the ``schema-extractor-mcp`` command)."""
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()

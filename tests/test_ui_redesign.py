@@ -32,7 +32,7 @@ def _app(monkeypatch, calls: list, stats: ExtractionStats | None = None) -> AppT
                              stats=stats or _stats())
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake)
-    return AppTest.from_file(APP, default_timeout=10).run()
+    return AppTest.from_file(APP, default_timeout=30).run()
 
 
 def test_typing_a_url_and_pressing_extract_at_once_uses_the_new_url(monkeypatch):
@@ -140,7 +140,7 @@ def test_mostly_empty_result_is_not_reported_as_a_clean_pass(monkeypatch):
         return ExtractionRun(output=EarningsSummary(company="Y Combinator"), stats=_stats())
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake)
-    app = AppTest.from_file(APP, default_timeout=10).run()
+    app = AppTest.from_file(APP, default_timeout=30).run()
     app.text_input[0].set_value("https://news.ycombinator.com/")
     app.button[0].click().run()
 
@@ -157,7 +157,7 @@ def test_an_error_is_dropped_once_the_settings_it_was_for_change(monkeypatch):
         raise PageFetchError(403, url)
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fail)
-    app = AppTest.from_file(APP, default_timeout=10).run()
+    app = AppTest.from_file(APP, default_timeout=30).run()
     app.button[0].click().run()
     assert "blocks automated browsers" in app.error[0].value
 

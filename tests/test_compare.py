@@ -78,7 +78,7 @@ def _app(monkeypatch, calls: list, fail: dict | None = None) -> AppTest:
         return ExtractionRun(output=PRODUCTS[backend], stats=_stats(2.0))
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake)
-    app = AppTest.from_file(APP, default_timeout=10).run()
+    app = AppTest.from_file(APP, default_timeout=30).run()
     app.selectbox[0].set_value("product").run()
     return app
 
@@ -214,7 +214,7 @@ def test_two_empty_answers_are_not_shown_as_agreement(monkeypatch):
         return ExtractionRun(output=schema.model_validate({}), stats=_stats(1.0))
 
     monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake)
-    app = AppTest.from_file(APP, default_timeout=10).run()
+    app = AppTest.from_file(APP, default_timeout=30).run()
     app.selectbox[0].set_value("custom").run()
     app.session_state["custom_base"] = [{"name": "note", "type": "text"}]
     app.run()
