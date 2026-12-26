@@ -186,3 +186,7 @@ Whole directories are listed (`src/schema_extractor`, `tests`), so any file in t
 git does not ignore is packaged too; keep scratch files elsewhere.
 Publishing requires a configured PyPI account and an explicit release; it is not part of
 the local build or of CI.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

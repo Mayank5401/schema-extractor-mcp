@@ -5,6 +5,8 @@ description = "Self-repairing web-extraction agent exposed as an MCP server, wit
 readme = "README.md"
 # Current Pydantic AI 2.x and Streamlit 1.68 need Python 3.11+; CI tests 3.11-3.14.
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
 keywords = ["mcp", "model-context-protocol", "pydantic-ai", "web-scraping", "extraction",
             "llm", "playwright"]
 classifiers = [
@@ -56,6 +58,7 @@ include = [
     "evals/dataset.py",
     "examples/demo_repair.py",
     "README.md",
+    "LICENSE",
     "ARCHITECTURE.md",
     ".env.example",
     "mcp-config.example.json",
