@@ -7,14 +7,29 @@ rendered as Markdown or HTML.
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, get_args
 
+import pandas as pd
 import streamlit as st
+from pydantic import BaseModel
+from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
 
 from schema_extractor import extractor, ui_helpers
+from schema_extractor.custom import (
+    EDITOR_COLUMNS,
+    MAX_DESCRIPTION,
+    MAX_NAME,
+    CustomSchemaError,
+    FieldType,
+    apply_editor_state,
+    build_model,
+    fields_signature,
+    parse_fields,
+)
 from schema_extractor.schemas import KEY_FIELDS, SCHEMAS
 from schema_extractor.stats import ExtractionRun, ExtractionStats
 from schema_extractor.ui_errors import MISSING_SCHEME, ErrorView, describe_error, needs_scheme
@@ -61,6 +76,16 @@ HOSTED = {
     "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-1.5-flash", "Google"),
 }
 RUN_KEY = "last_run"
+SCHEMA_OPTIONS = [*SCHEMAS, "custom"]
+# The starting rows of the custom-fields editor: they work on almost any article page.
+CUSTOM_EXAMPLE = [
+    {"name": "title", "type": "text", "required": True,
+     "description": "Main headline of the page"},
+    {"name": "summary", "type": "text", "required": False,
+     "description": "One or two sentences on what the page is about"},
+    {"name": "key_figures", "type": "list of text", "required": False,
+     "description": "Important numbers on the page, with their units"},
+]
 THEMES = ("Light", "Dark")
 
 SUBTITLE = (
@@ -82,6 +107,10 @@ EMPTY_TILE_HELP = "Not found on the page. The schema allows this field to be emp
 MOSTLY_EMPTY_HELP = ("The schema's key fields are empty even after the agent looked again, so "
                      "the page probably holds a different kind of data.")
 EMPTY_LEGEND = "— means the field wasn't found on the page."
+CUSTOM_LEAD = ("Works on any page. Add one row per field; the model fills them and Pydantic "
+               "checks each type. A required field left empty makes the agent retry.")
+INTERRUPTED = ("The run was interrupted before it finished. Press **Extract structured data** "
+               "to run it again.")
 STALE_TEMPLATE = ("This is your previous result. Changed since it ran: {changes}. Press "
                   "**Extract structured data** to update it.")
 
@@ -143,6 +172,53 @@ def model_id(backend: str) -> str:
     return os.getenv(env, default)
 
 
+def editor_key() -> str:
+    """Versioned, so resetting or restoring the field list starts a fresh editor."""
+    return f"custom_fields_{st.session_state.custom_version}"
+
+
+def clean_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Editor rows with every column present and typed, so they can seed a new editor."""
+    return [{"name": str(row.get("name") or ""), "type": str(row.get("type") or "text"),
+             "required": bool(row.get("required")),
+             "description": str(row.get("description") or "")} for row in rows]
+
+
+def keep_custom_edits() -> None:
+    """Fold the editor's edits into its base rows while it is hidden.
+
+    Streamlit drops a widget's state on the first run that does not draw it, so without
+    this, switching to another schema and back would lose every edit.
+    """
+    state = st.session_state
+    rows = clean_rows(custom_rows())
+    if rows != clean_rows(state.custom_base):
+        state.custom_base = rows
+        state.custom_version += 1
+
+
+def custom_rows() -> list[dict[str, Any]]:
+    """The custom-field rows as the user sees them, including edits not yet rendered."""
+    state = st.session_state
+    return apply_editor_state(state.custom_base, state.get(editor_key()))
+
+
+def custom_spec() -> tuple[list[dict[str, Any]] | None, str | None]:
+    """(normalised fields, None) when the rows form a valid schema, else (None, reason)."""
+    try:
+        return [field.model_dump() for field in parse_fields(custom_rows())], None
+    except CustomSchemaError as exc:
+        return None, str(exc)
+
+
+def fields_sig(schema: str) -> str:
+    return fields_signature(custom_rows()) if schema == "custom" else ""
+
+
+def schema_class_name(run: dict[str, Any]) -> str:
+    return "CustomSchema" if run["schema"] == "custom" else SCHEMAS[run["schema"]].__name__
+
+
 # ---------- callbacks ----------
 
 
@@ -173,16 +249,24 @@ def recheck_ollama() -> None:
 
 def start_run() -> None:
     st.session_state.pending = True
+    # Kept in session state: the script (and any module-level counter) restarts every run.
+    st.session_state.run_token = st.session_state.get("run_token", 0) + 1
     for key in ("last_error", "input_error", RUN_KEY):
         st.session_state.pop(key, None)
     # A crashed run must never leave an older result looking current, even after a reload.
     st.query_params.pop("run", None)
 
 
+def reset_custom() -> None:
+    st.session_state.custom_base = copy.deepcopy(CUSTOM_EXAMPLE)
+    st.session_state.custom_version += 1
+
+
 def snapshot() -> dict[str, Any]:
     """What a reload must bring back: the inputs as they are now, the result and any error."""
     state = st.session_state
-    return {"inputs": current_settings(), RUN_KEY: state.get(RUN_KEY),
+    return {"inputs": current_settings()[:3], "custom_rows": custom_rows(),
+            RUN_KEY: state.get(RUN_KEY),
             "last_error": state.get("last_error"), "input_error": state.get("input_error")}
 
 
@@ -206,18 +290,26 @@ def restore_from_url() -> None:
         st.query_params.pop("run", None)
         return
     state.url, state.schema, state.backend = saved["inputs"]
+    if saved.get("custom_rows") is not None:
+        state.custom_base = clean_rows(saved["custom_rows"])
+        state.custom_version += 1
     for key in (RUN_KEY, "last_error", "input_error"):
         if saved.get(key) is not None:
             state[key] = saved[key]
 
 
-def current_settings() -> tuple[str, str, str]:
+def current_settings() -> tuple[str, str, str, str]:
+    """Page, schema, model and (for custom schemas) the field list, as they are now."""
     state = st.session_state
-    return (state.url.strip(), state.schema, state.backend)
+    return (state.url.strip(), state.schema, state.backend, fields_sig(state.schema))
+
+
+def ran_with(run: dict[str, Any]) -> tuple[str, str, str, str]:
+    return (run["url"], run["schema"], run["backend"], run.get("fields_sig", ""))
 
 
 def is_stale(run: dict[str, Any] | None) -> bool:
-    return bool(run) and (run["url"], run["schema"], run["backend"]) != current_settings()
+    return bool(run) and ran_with(run) != current_settings()
 
 
 # ---------- top bar ----------
@@ -238,6 +330,7 @@ def render_topbar(running: bool) -> None:
                 st.code("python -m schema_extractor.server", language="bash")
                 st.code(mcp_client_config(st.session_state.backend), language="json")
                 st.caption("Tools: `extract_structured(url, schema, backend)` · "
+                           "`extract_custom(url, fields, backend)` · "
                            "`extract_news_with_selectors(url, backend)` · `list_schemas()`. "
                            "Setup for each client is in the README.")
             st.toggle("Dark mode", key="dark_mode", on_change=request_theme,
@@ -283,13 +376,16 @@ def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
         st.pills("Or try a sample", options=list(SAMPLES), key="sample", on_change=use_sample,
                  format_func=lambda name: f"{name} earnings")
         schema_col, backend_col = st.columns(2)
-        schema = schema_col.selectbox("What to extract", options=list(SCHEMAS), key="schema",
+        schema = schema_col.selectbox("What to extract", options=SCHEMA_OPTIONS, key="schema",
                                       format_func=SCHEMA_LABELS.get)
         backend = backend_col.selectbox("Model", options=list(BACKEND_LABELS), key="backend",
                                         format_func=MODEL_OPTION_LABELS.get, help=MODEL_HELP)
-        fields = schema_fields(SCHEMAS[schema])
-        leaves = [row["Field"] for row in fields if not row["Type"].startswith("List of ")]
-        st.caption(f"Best for {BEST_FOR[schema]}. You'll get: " + ", ".join(leaves))
+        if schema == "custom":
+            render_custom_editor()
+        else:
+            fields = schema_fields(SCHEMAS[schema])
+            leaves = [row["Field"] for row in fields if not row["Type"].startswith("List of ")]
+            st.caption(f"Best for {BEST_FOR[schema]}. You'll get: " + ", ".join(leaves))
         render_readiness(backend)
         st.button("Extract structured data", key="extract", type="primary",
                   icon=":material/auto_awesome:", width="stretch", on_click=start_run)
@@ -301,11 +397,47 @@ def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
         return st.container()
 
 
+def render_custom_editor() -> None:
+    """The field list of a custom schema, edited as a table."""
+    st.caption(CUSTOM_LEAD)
+    # The base rows never change between reruns (only on reset or restore, under a new key):
+    # feeding the edited rows back in as data would make Streamlit discard the edits.
+    # A DataFrame keeps the four columns even when every row has been deleted.
+    st.data_editor(
+        pd.DataFrame(clean_rows(st.session_state.custom_base),
+                     columns=list(EDITOR_COLUMNS)).astype({"required": bool}),
+        key=editor_key(), num_rows="dynamic", hide_index=True,
+        width="stretch",
+        column_config={
+            "name": st.column_config.TextColumn("Field", max_chars=MAX_NAME,
+                                                help="e.g. price or release date"),
+            "type": st.column_config.SelectboxColumn("Type", options=list(get_args(FieldType)),
+                                                     required=True, default="text"),
+            "required": st.column_config.CheckboxColumn("Required", default=False),
+            "description": st.column_config.TextColumn(
+                "Hint for the model", max_chars=MAX_DESCRIPTION, width="large"),
+        },
+    )
+    spec, error = custom_spec()
+    with st.container(horizontal=True, horizontal_alignment="distribute",
+                      vertical_alignment="center"):
+        if error:
+            st.caption(f":material/error: {literal_markdown(error)}")
+        else:
+            required = sum(field["required"] for field in spec)
+            noun = "field" if len(spec) == 1 else "fields"
+            st.caption(f":material/check_circle: {len(spec)} {noun}, {required} required. "
+                       "Names are saved as snake_case.")
+        st.button("Reset fields", type="tertiary", icon=":material/restart_alt:",
+                  on_click=reset_custom, key="reset_custom")
+
+
 def render_input_error(slot: st.delta_generator.DeltaGenerator) -> None:
     state = st.session_state
     if not (error := state.get("input_error")):
         return
-    if error["url"] != state.url.strip():  # fixed by hand: the message no longer applies
+    stale_fields = "fields" in error and error["fields"] != fields_sig(state.schema)
+    if error["url"] != state.url.strip() or stale_fields:  # fixed: the message no longer applies
         state.pop("input_error")
         return
     with slot:
@@ -318,7 +450,8 @@ def render_input_error(slot: st.delta_generator.DeltaGenerator) -> None:
 # ---------- running ----------
 
 
-async def drive(url: str, schema: str, backend: str, clock: Any) -> ExtractionRun:
+async def drive(url: str, schema: str | type[BaseModel], backend: str,
+                clock: Any) -> ExtractionRun:
     """Run the extraction on this thread while a clock ticks in the status box."""
     started = time.perf_counter()
     # Looked up at call time so tests can replace the extractor.
@@ -330,17 +463,57 @@ async def drive(url: str, schema: str, backend: str, clock: Any) -> ExtractionRu
 
 
 def run_extraction() -> None:
-    """Validate the inputs, run once, store the outcome, then rerun to show it."""
+    """Validate the inputs, run once, store the outcome, then rerun to show it.
+
+    A press of Extract runs at most once per set of inputs. A newer rerun can interrupt a
+    run (Streamlit stops the old script): if a table edit reached the server just after
+    the click, the inputs differ and the run starts again with them; otherwise the run is
+    reported as interrupted rather than repeated, since it may already have cost money.
+    """
     state = st.session_state
-    # Cleared first: the controls are already locked for this run, and an unexpected crash
-    # below must not leave them locked for good.
+    token = state.get("run_token")
+    settings = current_settings()
+    started = state.get("run_started")
+    if (token is not None and state.get("run_done") == token) or started == (token, settings):
+        state.pending = False
+        if state.get("run_done") != token:
+            state.input_error = {"message": INTERRUPTED, "url": settings[0]}
+        st.rerun()
+    state.run_started = (token, settings)
+    try:
+        attempt_extraction(settings)
+    except ScriptControlException:
+        raise  # interrupted: the next run decides, using run_started and run_done
+    except BaseException:
+        state.pending = False  # a crash must not leave the inputs locked
+        raise
     state.pending = False
-    url, schema, backend = current_settings()
+    st.rerun()
+
+
+def attempt_extraction(settings: tuple[str, str, str, str]) -> None:
+    """Check the inputs and, if they are usable, extract once; the outcome goes to state.
+
+    ``run_done`` is set as soon as an outcome is stored, before anything else is drawn,
+    so a rerun arriving after that point never repeats the extraction.
+    """
+    state = st.session_state
+    url, schema, backend, sig = settings
+    target: str | type[BaseModel] = schema
+    fields, fields_error = custom_spec() if schema == "custom" else (None, None)
     if not url:
         state.input_error = {"message": "Enter a public page URL first.", "url": url}
     elif needs_scheme(url):
         state.input_error = {"message": MISSING_SCHEME, "fix": f"https://{url}", "url": url}
+    elif fields_error:
+        state.input_error = {"message": "Fix the custom fields first: "
+                                        + literal_markdown(fields_error),
+                             "url": url, "fields": sig}
+    if state.get("input_error"):  # start_run cleared any older one
+        state.run_done = state.get("run_token")
     else:
+        if fields is not None:
+            target = build_model(fields)
         started = time.perf_counter()
         label = SCHEMA_LABELS[schema]
         with st.status(f"Extracting with {BACKEND_LABELS[backend]}…", expanded=True,
@@ -350,23 +523,25 @@ def run_extraction() -> None:
                         f"{literal_markdown(model_id(backend))} to fill {label}  \n3. Validating "
                         "with Pydantic  \n4. If rejected, retrying with the reason")
             try:
-                run = asyncio.run(drive(url, schema, backend, clock))
+                run = asyncio.run(drive(url, target, backend, clock))
             except (ValueError, RuntimeError, TimeoutError) as exc:
                 state.last_error = {"view": describe_error(exc, backend, schema),
-                                    "settings": (url, schema, backend)}
+                                    "settings": settings}
+                state.run_done = state.get("run_token")
                 state.error_toast = True
             else:
                 state[RUN_KEY] = {
                     "url": url, "schema": schema, "backend": backend,
+                    "fields": fields, "fields_sig": sig,
                     "elapsed": time.perf_counter() - started,
                     "output": run.output.model_dump(mode="json"),
                     "json": run.output.model_dump_json(indent=2),
                     "stats": run.stats,
                     "finished_at": datetime.now(),
                 }
+                state.run_done = state.get("run_token")
                 st.query_params["run"] = run_store().put(snapshot())
                 state.success_toast = True
-    st.rerun()
 
 
 # ---------- result ----------
@@ -395,9 +570,16 @@ def render_empty(schema: str, backend: str) -> None:
         ":orange-badge[4 · Repair] Empty or invalid? The reason goes back to the model, up to "
         "3 retries."
     )
+    if schema == "custom":
+        spec, _ = custom_spec()
+        if spec is None:
+            return
+        model = build_model(spec)
+    else:
+        model = SCHEMAS[schema]
     st.markdown("**Fields you'll get**")
     st.dataframe(
-        schema_fields(SCHEMAS[schema]),
+        schema_fields(model),
         hide_index=True,
         column_config={"Required": st.column_config.CheckboxColumn("Required"),
                        "Description": st.column_config.TextColumn(width="large")},
@@ -468,12 +650,12 @@ def render_result(run: dict[str, Any]) -> None:
     stats: ExtractionStats | None = run.get("stats")
     filled = sum(cell(value) != EMPTY for value in output.values())
     with st.container(key="result_body"):
-        ran_with = (run["url"], run["schema"], run["backend"])
-        if changes := changed_settings(ran_with, current_settings()):
+        settings = ran_with(run)
+        if changes := changed_settings(settings, current_settings()):
             st.warning(STALE_TEMPLATE.format(changes=join_words(changes)),
                        icon=":material/history:")
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.badge(f"Validated against {SCHEMAS[run['schema']].__name__}",
+            st.badge(f"Validated against {schema_class_name(run)}",
                      icon=":material/verified:", color="green", help=VALID_HELP)
             if mostly_empty(run):
                 st.badge(f"Mostly empty · {filled} of {len(output)} fields found",
@@ -504,9 +686,9 @@ def render_result(run: dict[str, Any]) -> None:
             st.code(run["json"], language="json")
         with code_tab:
             st.caption("Same extraction from an MCP client:")
-            st.code(mcp_call_json(*ran_with), language="json")
+            st.code(mcp_call_json(*settings[:3], fields=run.get("fields")), language="json")
             st.caption("Or from Python:")
-            st.code(python_snippet(*ran_with), language="python")
+            st.code(python_snippet(*settings[:3], fields=run.get("fields")), language="python")
 
 
 def current_error() -> bool:
@@ -582,7 +764,11 @@ st.set_page_config(page_title="Schema Extractor", page_icon=":material/data_obje
 st.session_state.setdefault("url", SAMPLE_URL)
 st.session_state.setdefault("schema", "earnings")
 st.session_state.setdefault("backend", "ollama")
+st.session_state.setdefault("custom_base", copy.deepcopy(CUSTOM_EXAMPLE))
+st.session_state.setdefault("custom_version", 0)
 restore_from_url()
+if st.session_state.schema != "custom":
+    keep_custom_edits()
 
 pending_theme = st.session_state.pop("pending_theme", None)
 if pending_theme not in THEMES:

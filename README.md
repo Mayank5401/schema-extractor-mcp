@@ -56,7 +56,10 @@ Open the local address Streamlit prints (usually `http://127.0.0.1:8501`).
   whether Ollama is running and the model is installed, or whether a hosted model's API key
   is set. Ollama is the default; choosing Claude or Gemini shows a charges warning. Nothing
   is sent to any model until you press **Extract structured data**, and pressing Enter in
-  the address box does not start a run.
+  the address box does not start a run. Choose **Custom fields** to define your own schema
+  in a table: a name, a type (text, number, integer, boolean, list of text), whether it is
+  required, and an optional hint for the model. Required fields that come back empty make
+  the agent retry.
 - **Result** (right card). Before a run it previews the four stages (load, extract,
   validate, repair) and the schema's fields. During a run a clock ticks and the inputs are
   locked, so a stray click cannot cancel it. Afterwards it shows only data that passed
@@ -86,10 +89,26 @@ python -m schema_extractor.server
 ```
 
 Add it to your MCP client with `mcp-config.example.json` (point `command` at your venv's
-python). The client has three tools: `extract_structured(url, schema, backend)`,
-`extract_news_with_selectors(url, backend)`, and `list_schemas()`. If a call omits
-`backend`, the server uses `MODEL_BACKEND` (default `ollama`), so hosted models are only
-called, and charged, when you choose them.
+python). The client has four tools:
+
+- `extract_structured(url, schema, backend)` uses one of the built-in schemas.
+- `extract_custom(url, fields, backend)` uses fields the caller defines, for pages no
+  built-in schema fits. Each field is `{"name", "type", "required", "description"}`; only
+  `name` is needed. Types are `text` (default), `number`, `integer`, `boolean` and
+  `list of text`. Names are turned into snake_case (`"Release date"` becomes
+  `release_date`), and at most 25 fields are allowed.
+- `extract_news_with_selectors(url, backend)` extracts news listings with cached selectors.
+- `list_schemas()` lists the built-in schemas.
+
+If a call omits `backend`, the server uses `MODEL_BACKEND` (default `ollama`), so hosted
+models are only called, and charged, when you choose them.
+
+```json
+{"url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html",
+ "fields": [{"name": "title", "required": true},
+            {"name": "price", "type": "number", "description": "Price in GBP"},
+            {"name": "in stock", "type": "boolean"}]}
+```
 
 The selector tool is for news listings. It caches the generated CSS selector plan locally
 under `~/.cache/schema-extractor-mcp/` by default, reuses it on later calls, and asks the
@@ -121,6 +140,7 @@ content are excluded.
 |---|---|
 | `src/schema_extractor/models.py` | backend factory: ollama / claude / gemini |
 | `src/schema_extractor/schemas.py` | Pydantic output schemas (add yours here) |
+| `src/schema_extractor/custom.py` | caller-defined schemas built from a field list |
 | `src/schema_extractor/extractor.py` | the agent, Playwright fetch, self-repair loop |
 | `src/schema_extractor/selectors.py` | reusable CSS selector cache and repair |
 | `src/schema_extractor/server.py` | the MCP server |

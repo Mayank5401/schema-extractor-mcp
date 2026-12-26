@@ -274,21 +274,36 @@ def missing_key_fields(schema: str, data: dict) -> list[str]:
     return [name for name in KEY_FIELDS.get(schema, ()) if _is_missing(data.get(name))]
 
 
-async def extract(url: str, schema: str = "news", backend: str | None = None) -> BaseModel:
-    """Extract `schema` data from `url` using `backend`, with self-repair on failure."""
+async def extract(
+    url: str, schema: str | type[BaseModel] = "news", backend: str | None = None
+) -> BaseModel:
+    """Extract `schema` data from `url` using `backend`, with self-repair on failure.
+
+    `schema` is a registered name (see SCHEMAS) or any Pydantic model class, e.g. one built
+    with `schema_extractor.custom.build_model`.
+    """
     return (await extract_with_stats(url, schema=schema, backend=backend)).output
 
 
-async def extract_with_stats(
-    url: str, schema: str = "news", backend: str | None = None
-) -> ExtractionRun:
-    """Like `extract`, but also report how long each step took and the tokens used."""
+def _resolve_schema(schema: str | type[BaseModel]) -> tuple[str, type[BaseModel]]:
+    """(name used in the prompt and for key fields, output model)."""
+    if isinstance(schema, type) and issubclass(schema, BaseModel):
+        # A built-in class keeps its registered name, so its key fields still apply.
+        name = next((key for key, model in SCHEMAS.items() if model is schema), schema.__name__)
+        return name, schema
     if schema not in SCHEMAS:
         raise ValueError(f"Unknown schema {schema!r}. Options: {list(SCHEMAS)}")
+    return schema, SCHEMAS[schema]
+
+
+async def extract_with_stats(
+    url: str, schema: str | type[BaseModel] = "news", backend: str | None = None
+) -> ExtractionRun:
+    """Like `extract`, but also report how long each step took and the tokens used."""
+    schema, output_type = _resolve_schema(schema)
 
     started = time.perf_counter()
     _configure_tracing()
-    output_type = SCHEMAS[schema]
 
     agent = Agent(
         get_model(backend),

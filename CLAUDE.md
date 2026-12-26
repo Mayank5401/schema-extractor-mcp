@@ -32,7 +32,8 @@ hosted Claude / Gemini.
   the value typed in that rerun); runs are locked with `inert` instead. The theme toggle writes
   Streamlit's `stActiveTheme-<path>-v2` localStorage key and reloads; inputs, result and errors
   come back from an in-memory `RunStore` keyed by `?run=<id>`. Page and model text is never
-  rendered as Markdown or HTML.
+  rendered as Markdown or HTML. One press of Extract runs at most once (`run_token` /
+  `run_done` in session state); an interrupted run restarts only if the inputs changed.
 
 ## MVP scope (build this first)
 
@@ -50,6 +51,9 @@ hosted Claude / Gemini.
   release and account configuration.
 - Streamlit demo UI with light/dark toggle, per-run timing breakdown (`extract_with_stats`,
   `stats.py`), readiness checks, and errors that name a cause and a next step.
+- Custom schemas (`custom.py`): caller-defined fields become a Pydantic model; exposed as the
+  `extract_custom` MCP tool and a table editor in the UI. Required fields must hold
+  non-blank values, so empty ones trigger self-repair.
 
 ## Stack
 
@@ -69,7 +73,6 @@ configurable navigation timeout, and optional Logfire instrumentation are implem
 The evaluation suite uses five public earnings releases with golden field values. News
 listing extraction also supports cached CSS selectors that self-repair when stale. The
 Streamlit demo UI (`streamlit run src/schema_extractor/ui.py`) is merged.
-In progress: custom schemas (caller-defined fields, in the UI and as an MCP tool), an
-optional side-by-side model comparison, and CI. Publishing to PyPI and recording the demo
+Custom schemas are implemented. In progress: an optional side-by-side model comparison and CI. Publishing to PyPI and recording the demo
 remain external release/demo work; do not publish or incur hosted-model charges without
 explicit approval.

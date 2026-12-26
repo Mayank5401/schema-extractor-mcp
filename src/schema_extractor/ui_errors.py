@@ -106,11 +106,16 @@ def describe_error(exc: BaseException, backend: str, schema: str) -> ErrorView:
         )
     if isinstance(exc, UnexpectedModelBehavior) and "Exceeded maximum" in str(exc):
         label = SCHEMA_LABELS.get(schema, schema)
+        if schema == "custom":
+            hint = ("The page may not hold your required fields. Make fewer fields required, "
+                    "describe them more precisely, or try a hosted model.")
+        else:
+            hint = (f"This page may not contain that kind of data. Try another schema (best for "
+                    f"{BEST_FOR.get(schema, 'its page type')}) or a hosted model.")
         return ErrorView(
             "Self-repair gave up after 3 retries: the model's answers never passed validation "
             f"for {label}.",
-            hint=f"This page may not contain that kind of data. Try another schema (best for "
-                 f"{BEST_FOR.get(schema, 'its page type')}) or a hosted model.",
+            hint=hint,
         )
     if isinstance(exc, UserError) and "API_KEY" in str(exc) and backend in API_KEYS:
         return ErrorView(
