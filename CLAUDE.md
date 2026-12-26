@@ -21,6 +21,19 @@ hosted Claude / Gemini.
   is capped at ~₹250/month in the Anthropic console.
 - **Self-repair = a Pydantic AI `output_validator` that raises `ModelRetry`** on empty/invalid
   output, fed back to the model (`retries=3`).
+- **Key fields** (`KEY_FIELDS` in `schemas.py`): if every key field is empty the agent asks the
+  model once more, then reports the result as "mostly empty" instead of retrying to exhaustion.
+  Only figures count (earnings: revenue, diluted EPS) because small models fill text fields
+  such as the period with filler on pages that hold no such data.
+- **Local reasoning is off** (`OLLAMA_REASONING_EFFORT=none`, sent as `reasoning_effort`;
+  Ollama's OpenAI-compatible API ignores `think`). With it on, Qwen 3 took minutes per page.
+- **MCP tools default to `MODEL_BACKEND`**, never to a paid model.
+- **Demo UI (`ui.py`) rules:** never change a widget's `disabled=` during a run (Streamlit drops
+  the value typed in that rerun); runs are locked with `inert` instead. The theme toggle writes
+  Streamlit's `stActiveTheme-<path>-v2` localStorage key and reloads; inputs, result and errors
+  come back from an in-memory `RunStore` keyed by `?run=<id>`. Page and model text is never
+  rendered as Markdown or HTML. One press of Extract runs at most once (`run_token` /
+  `run_done` in session state); an interrupted run restarts only if the inputs changed.
 
 ## MVP scope (build this first)
 
@@ -36,10 +49,18 @@ hosted Claude / Gemini.
 - Reusable CSS selector plan with local caching and repair for news listings.
 - PyPI package build and MCP config example are ready; publishing still needs an explicit
   release and account configuration.
+- Streamlit demo UI with light/dark toggle, per-run timing breakdown (`extract_with_stats`,
+  `stats.py`), readiness checks, and errors that name a cause and a next step.
+- Custom schemas (`custom.py`): caller-defined fields become a Pydantic model; exposed as the
+  `extract_custom` MCP tool and a table editor in the UI. Required fields must hold
+  non-blank values, so empty ones trigger self-repair.
+- Optional side-by-side model comparison in the UI (off by default; `compare.py`): both models
+  run at once on the same page, each with its own errors, plus a field-by-field agreement
+  table. The single-model flow is unchanged when the toggle is off.
 
 ## Stack
 
-Python ≥3.10, Pydantic AI, Playwright, `mcp` (FastMCP), pydantic-evals, Logfire (optional),
+Python ≥3.11 (current Pydantic AI 2.x and Streamlit need it), Pydantic AI, Playwright, `mcp` (FastMCP), pydantic-evals, Logfire (optional),
 pytest. Target **public** finance / investor-relations pages only.
 
 ## Conventions
@@ -53,6 +74,10 @@ pytest. Target **public** finance / investor-relations pages only.
 The core MCP server, schemas, Playwright fetcher, URL guard, self-repair validator,
 configurable navigation timeout, and optional Logfire instrumentation are implemented.
 The evaluation suite uses five public earnings releases with golden field values. News
-listing extraction also supports cached CSS selectors that self-repair when stale.
-Publishing to PyPI and recording the demo remain external release/demo work; do not publish
-or incur hosted-model charges without explicit approval.
+listing extraction also supports cached CSS selectors that self-repair when stale. The
+Streamlit demo UI (`streamlit run src/schema_extractor/ui.py`) is merged.
+Custom schemas, the optional model comparison and CI (GitHub Actions: offline tests on
+Python 3.11–3.14, package build, `twine check`, and an MCP stdio smoke test of the wheel's
+`schema-extractor-mcp` command) are implemented. Publishing to PyPI and recording the demo
+remain external release/demo work; do not publish or incur hosted-model charges without
+explicit approval.

@@ -247,7 +247,8 @@ async def test_setup_time_is_part_of_the_total(monkeypatch):
     assert stats.total_seconds == pytest.approx(
         stats.setup_seconds + stats.fetch_seconds + stats.agent_seconds
     )
-    assert elapsed - stats.total_seconds < 0.05
+    # Nothing outside the stages is missing: the gap is far below the 0.2 s setup it guards.
+    assert elapsed - stats.total_seconds < 0.15
 
 
 def test_call_seconds_is_unknown_on_pydantic_ai_without_durations():

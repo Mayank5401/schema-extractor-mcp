@@ -14,6 +14,8 @@ URL + Pydantic schema ──▶ [Playwright fetch] ──▶ [LLM extract] ─�
 
 ## Quickstart
 
+Requires Python 3.11 or newer.
+
 ```bash
 # 1. Install
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
@@ -36,7 +38,7 @@ python -m schema_extractor.extractor https://example.com
 
 ## Try the local demo UI
 
-![Schema Extractor demo UI: a news extraction from blog.python.org with Claude Haiku, showing the validated result, where the time went, and the timing breakdown](docs/screenshots/demo-ui.png)
+![Schema Extractor demo UI: a news extraction from blog.python.org with Claude Haiku, showing the validated result, where the time went, and the timing breakdown](https://raw.githubusercontent.com/Mayank5401/schema-extractor-mcp/main/docs/screenshots/demo-ui.png)
 
 Install the optional UI dependency and start Streamlit from the project root:
 
@@ -56,7 +58,15 @@ Open the local address Streamlit prints (usually `http://127.0.0.1:8501`).
   whether Ollama is running and the model is installed, or whether a hosted model's API key
   is set. Ollama is the default; choosing Claude or Gemini shows a charges warning. Nothing
   is sent to any model until you press **Extract structured data**, and pressing Enter in
-  the address box does not start a run.
+  the address box does not start a run. Choose **Custom fields** to define your own schema
+  in a table: a name, a type (text, number, integer, boolean, list of text), whether it is
+  required, and an optional hint for the model. Required fields that come back empty make
+  the agent retry.
+- **Compare with a second model** (optional, off by default). Turn it on to pick a second
+  model; Extract then runs both at the same time on the same page. The Result card shows
+  each model's outcome, time and tokens side by side, a field-by-field table of where they
+  agree, and each model's JSON. If one model fails, the other's answer is still shown.
+  Leave it off to use a single model.
 - **Result** (right card). Before a run it previews the four stages (load, extract,
   validate, repair) and the schema's fields. During a run a clock ticks and the inputs are
   locked, so a stray click cannot cancel it. Afterwards it shows only data that passed
@@ -82,14 +92,30 @@ while debugging.
 ## Run as an MCP server (Claude Desktop / Cursor)
 
 ```bash
-python -m schema_extractor.server
+python -m schema_extractor.server     # or the installed command: schema-extractor-mcp
 ```
 
 Add it to your MCP client with `mcp-config.example.json` (point `command` at your venv's
-python). The client has three tools: `extract_structured(url, schema, backend)`,
-`extract_news_with_selectors(url, backend)`, and `list_schemas()`. If a call omits
-`backend`, the server uses `MODEL_BACKEND` (default `ollama`), so hosted models are only
-called, and charged, when you choose them.
+python). The client has four tools:
+
+- `extract_structured(url, schema, backend)` uses one of the built-in schemas.
+- `extract_custom(url, fields, backend)` uses fields the caller defines, for pages no
+  built-in schema fits. Each field is `{"name", "type", "required", "description"}`; only
+  `name` is needed. Types are `text` (default), `number`, `integer`, `boolean` and
+  `list of text`. Names are turned into snake_case (`"Release date"` becomes
+  `release_date`), and at most 25 fields are allowed.
+- `extract_news_with_selectors(url, backend)` extracts news listings with cached selectors.
+- `list_schemas()` lists the built-in schemas.
+
+If a call omits `backend`, the server uses `MODEL_BACKEND` (default `ollama`), so hosted
+models are only called, and charged, when you choose them.
+
+```json
+{"url": "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html",
+ "fields": [{"name": "title", "required": true},
+            {"name": "price", "type": "number", "description": "Price in GBP"},
+            {"name": "in stock", "type": "boolean"}]}
+```
 
 The selector tool is for news listings. It caches the generated CSS selector plan locally
 under `~/.cache/schema-extractor-mcp/` by default, reuses it on later calls, and asks the
@@ -121,6 +147,8 @@ content are excluded.
 |---|---|
 | `src/schema_extractor/models.py` | backend factory: ollama / claude / gemini |
 | `src/schema_extractor/schemas.py` | Pydantic output schemas (add yours here) |
+| `src/schema_extractor/custom.py` | caller-defined schemas built from a field list |
+| `src/schema_extractor/compare.py` | field-by-field comparison of two models' answers |
 | `src/schema_extractor/extractor.py` | the agent, Playwright fetch, self-repair loop |
 | `src/schema_extractor/selectors.py` | reusable CSS selector cache and repair |
 | `src/schema_extractor/server.py` | the MCP server |
@@ -128,13 +156,37 @@ content are excluded.
 | `examples/demo_repair.py` | deterministic offline repair demo |
 | `CLAUDE.md` | project brief — Claude Code / Cursor read this automatically |
 
-## Package release check
-
-Build and inspect the wheel before publishing:
+## Tests and CI
 
 ```bash
-python -m pip wheel --no-deps --wheel-dir dist .
+pip install -e ".[dev,demo,evals]"
+python -m pytest -q
 ```
 
+The tests are offline: the browser and the models are faked, so they need no Ollama, API
+key or Playwright browser, and they never call a hosted model. GitHub Actions
+(`.github/workflows/ci.yml`) runs them on Python 3.11–3.14 for every pull request and push
+to `main`, runs the offline self-repair demo, and builds the package. The build job checks
+the metadata with `twine check --strict`, installs the wheel in a clean environment and
+starts the `schema-extractor-mcp` command to confirm it lists its MCP tools.
+
+## Package release check
+
+Build and check the sdist and wheel locally (this publishes nothing):
+
+```bash
+pip install build twine
+python -m build
+python -m twine check --strict dist/*
+```
+
+The sdist contains only the paths listed in `pyproject.toml`
+(`[tool.hatch.build.targets.sdist]`), plus `pyproject.toml`, `.gitignore` and `PKG-INFO`.
+Whole directories are listed (`src/schema_extractor`, `tests`), so any file in them that
+git does not ignore is packaged too; keep scratch files elsewhere.
 Publishing requires a configured PyPI account and an explicit release; it is not part of
-the local build.
+the local build or of CI.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

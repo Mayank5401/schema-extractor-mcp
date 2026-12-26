@@ -9,7 +9,7 @@ import urllib.request
 from collections import OrderedDict
 from datetime import datetime
 from types import UnionType
-from typing import Any, Union, get_args, get_origin
+from typing import Annotated, Any, Union, get_args, get_origin
 from urllib.parse import urlparse
 
 from pydantic import BaseModel
@@ -26,6 +26,8 @@ MARKDOWN_SPECIALS = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~:$&\"'=])")
 def type_label(annotation: Any) -> str:
     """Describe a field annotation in plain language, e.g. ``str | None`` -> ``Text``."""
     origin = get_origin(annotation)
+    if origin is Annotated:  # constraints such as "not blank" don't change the type
+        return type_label(get_args(annotation)[0])
     args = [arg for arg in get_args(annotation) if arg is not type(None)]
     if origin is list and args:
         return f"List of {type_label(args[0])}"
@@ -199,6 +201,7 @@ SCHEMA_LABELS = {
     "investor_release": "Press release",
     "earnings": "Earnings report",
     "financial_table": "Financial table",
+    "custom": "Custom fields",
 }
 BEST_FOR = {
     "news": "a newsroom or blog listing",
@@ -206,8 +209,9 @@ BEST_FOR = {
     "investor_release": "one press release",
     "earnings": "a quarterly results release",
     "financial_table": "a page with one financial table",
+    "custom": "any page, with fields you define",
 }
-SETTING_NAMES = ("page", "schema", "model")
+SETTING_NAMES = ("page", "schema", "model", "fields", "second model")
 
 
 def short_backend(backend: str) -> str:
@@ -215,9 +219,11 @@ def short_backend(backend: str) -> str:
     return BACKEND_LABELS[backend].split(" (")[0]
 
 
-def changed_settings(ran_with: tuple[str, str, str], current: tuple[str, str, str]) -> list[str]:
-    """Which of page, schema and model differ between a result and the current inputs."""
-    return [name for name, old, new in zip(SETTING_NAMES, ran_with, current) if old != new]
+def changed_settings(ran_with: tuple[str, ...], current: tuple[str, ...]) -> list[str]:
+    """Which of page, schema, model and custom fields differ between a result and now."""
+    changes = [name for name, old, new in zip(SETTING_NAMES, ran_with, current) if old != new]
+    # A different schema already says the fields differ.
+    return [name for name in changes if not (name == "fields" and "schema" in changes)]
 
 
 def join_words(words: list[str]) -> str:
@@ -241,15 +247,32 @@ def repair_story(stats: ExtractionStats) -> str | None:
     return "**Self-repair kicked in.** " + " ".join(sentences) + " " + ending
 
 
-def mcp_call_json(url: str, schema: str, backend: str) -> str:
+def mcp_call_json(url: str, schema: str, backend: str,
+                  fields: list[dict[str, Any]] | None = None) -> str:
     """The MCP tool call that repeats this extraction."""
-    call = {"tool": "extract_structured",
-            "arguments": {"url": url, "schema": schema, "backend": backend}}
+    if fields is not None:
+        call = {"tool": "extract_custom",
+                "arguments": {"url": url, "fields": fields, "backend": backend}}
+    else:
+        call = {"tool": "extract_structured",
+                "arguments": {"url": url, "schema": schema, "backend": backend}}
     return json.dumps(call, indent=2, ensure_ascii=False)
 
 
-def python_snippet(url: str, schema: str, backend: str) -> str:
-    """Python that repeats this extraction (values inserted as JSON string literals)."""
+def python_snippet(url: str, schema: str, backend: str,
+                   fields: list[dict[str, Any]] | None = None) -> str:
+    """Python that repeats this extraction (values inserted as JSON literals)."""
+    if fields is not None:
+        spec = "[\n" + "".join(f"    {field!r},\n" for field in fields) + "]"  # Python literals
+        return (
+            "import asyncio\n\n"
+            "from schema_extractor.custom import build_model\n"
+            "from schema_extractor.extractor import extract\n\n"
+            f"schema = build_model({spec})\n"
+            f"result = asyncio.run(extract({json.dumps(url)}, schema=schema, "
+            f"backend={json.dumps(backend)}))\n"
+            "print(result.model_dump_json(indent=2))"
+        )
     return (
         "import asyncio\n\n"
         "from schema_extractor.extractor import extract\n\n"
@@ -288,3 +311,4 @@ def ollama_status(base_url: str, model: str, timeout: float = 0.5) -> str:
     installed = {item.get("id") for item in items
                  if isinstance(item, dict) and isinstance(item.get("id"), str)}
     return "ok" if model in installed or f"{model}:latest" in installed else "missing_model"
+
