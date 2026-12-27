@@ -111,11 +111,17 @@ def test_private_address_and_unknown_host_errors_are_plain_language():
 def test_timing_segments_mark_rejected_and_accepted_calls():
     stats = _stats(ModelCall(seconds=2.0, input_tokens=1, output_tokens=1),
                    ModelCall(seconds=3.0, input_tokens=1, output_tokens=1, retry_reason="x"))
-    kinds = [s.kind for s in timing_segments(stats)]
-    assert kinds == ["setup", "fetch", "rejected", "accepted", "validation"]
-    bar = timing_bar_html(timing_segments(stats))
-    assert 'role="img"' in bar and "Call 1 ✕" in bar and "Call 2 ✓" in bar
-    assert "call 1 rejected 2.0 seconds" in bar
+    segments = timing_segments(stats)
+    # Setup is part of the page load and validation part of the accepted call: no slivers.
+    assert [s.kind for s in segments] == ["fetch", "rejected", "accepted"]
+    assert sum(s.seconds for s in segments) == pytest.approx(stats.setup_seconds
+                                                              + stats.fetch_seconds
+                                                              + stats.agent_seconds)
+    bar = timing_bar_html(segments)
+    assert 'role="img"' in bar and 'title="Call 1 ✕' in bar and 'title="Call 2 ✓' in bar
+    assert "call 1 rejected 2.0 seconds" in bar and "se-legend" in bar
+    compact = timing_bar_html(segments, compact=True)
+    assert "se-legend" not in compact and "Call 1" not in compact.split("title=")[0]
 
 
 def test_page_css_follows_the_theme_and_locks_inputs_while_running():
@@ -192,3 +198,66 @@ def test_ollama_status_treats_odd_replies_as_not_ready(monkeypatch):
         monkeypatch.setattr(ui_helpers.urllib.request, "urlopen",
                             lambda *a, body=body, **k: io.BytesIO(json_lib.dumps(body).encode()))
         assert ui_helpers.ollama_status("http://x/v1", "qwen3:8b") in ("down", "missing_model")
+
+
+def test_repair_story_uses_a_few_plain_words_per_rejected_call():
+    from schema_extractor.stats import EMPTY_RETRY, key_fields_retry, retry_reason
+
+    stats = _stats(
+        ModelCall(seconds=2.0, input_tokens=1, output_tokens=1),
+        ModelCall(seconds=2.0, input_tokens=1, output_tokens=1,
+                  retry_reason=retry_reason([{"loc": ("company",),
+                                              "msg": "Input should be a valid string"}])),
+        ModelCall(seconds=2.0, input_tokens=1, output_tokens=1,
+                  retry_reason=retry_reason(key_fields_retry(["revenue", "diluted_eps"]))),
+        ModelCall(seconds=2.0, input_tokens=1, output_tokens=1, retry_reason=EMPTY_RETRY),
+    )
+    story = repair_story(stats)
+    assert "Call 1 was rejected: Company\\: input should be a valid string." in story
+    assert "Call 2 was rejected: Revenue and Diluted EPS came back empty." in story
+    assert "Call 3 was rejected: the answer was empty." in story
+    assert "Look through" not in story and "…" not in story
+
+
+def test_long_retry_reasons_are_cut_at_a_word_boundary():
+    from schema_extractor.stats import MAX_REASON_CHARS, retry_reason
+
+    cut = retry_reason("word " * 100)
+    assert len(cut) <= MAX_REASON_CHARS and cut.endswith("word…")
+
+
+def test_results_are_not_repeated_in_toasts(monkeypatch):
+    app = _app(monkeypatch, [])
+    app.button[0].click().run()
+    assert not app.toast
+
+
+def test_an_error_shows_its_next_step_without_the_idle_explainer(monkeypatch):
+    from schema_extractor.extractor import PageFetchError
+
+    async def fake(url, *, schema, backend):
+        raise PageFetchError(403, url)
+
+    monkeypatch.setattr("schema_extractor.extractor.extract_with_stats", fake)
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    app.button[0].click().run()
+    assert "blocks automated browsers" in app.error[0].value
+    button = next(b for b in app.button if b.label == "Try the Apple sample instead")
+    assert button.proto.type != "tertiary"
+    assert not any("What happens when you press" in c.value for c in app.caption)
+
+
+def test_long_reasons_keep_their_text_when_the_only_space_is_early():
+    from schema_extractor.stats import MAX_REASON_CHARS, _truncate
+
+    cut = _truncate("Invalid JSON: " + "x" * 300)
+    assert len(cut) == MAX_REASON_CHARS and cut.endswith("x…")
+    assert _truncate("." * 300).endswith("…") and len(_truncate("." * 300)) > 1
+
+
+def test_the_url_hint_offers_samples_only_when_they_are_shown():
+    app = AppTest.from_file(APP, default_timeout=30).run()
+    app.selectbox(key="schema").set_value("custom").run()
+    captions = [c.value for c in app.caption]
+    assert "Paste any public http(s) page." in captions
+    assert not any("pick a sample" in c for c in captions)

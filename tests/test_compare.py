@@ -112,7 +112,7 @@ def test_both_models_run_and_are_compared_field_by_field(monkeypatch):
     assert any("Agree on 2 of 4 filled fields" in m for m in markdown)
     assert any("Ollama (local)" in m for m in markdown) and any("Claude (hosted)" in m for m in markdown)
     table = app.dataframe[-1].value
-    assert list(table["Agreement"]) == ["Different", "Different", "Same", "Same"]
+    assert list(table["Agreement"]) == ["✕ Different", "✕ Different", "✓ Same", "✓ Same"]
 
 
 def test_one_failing_model_does_not_hide_the_other(monkeypatch):

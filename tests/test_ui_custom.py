@@ -94,7 +94,9 @@ def test_reset_brings_back_the_example_fields(monkeypatch):
     app.session_state["custom_base"] = [{"name": "", "type": "text"}]
     app.run()
     assert any("Add at least one field" in c.value for c in app.caption)
-    next(b for b in app.button if b.label == "Reset fields").click().run()
+    next(b for b in app.button if b.label == "Article").click().run()
+    assert any("3 fields, 1 required" in c.value for c in app.caption)
+    next(b for b in app.button if b.label == "Product").click().run()
     assert any("3 fields, 1 required" in c.value for c in app.caption)
 
 
@@ -175,3 +177,13 @@ def test_extract_works_again_after_a_result_and_after_an_input_error(monkeypatch
     app.text_input[0].set_value("https://example.com/third").run()
     _extract(app)
     assert len(calls) == 3 and not app.exception
+
+
+def test_the_product_preset_builds_a_product_model(monkeypatch):
+    calls: list = []
+    app = _app(monkeypatch, calls)
+    app.selectbox[0].set_value("custom").run()
+    next(b for b in app.button if b.label == "Product").click().run()
+    _extract(app)
+    (_, schema, _), = calls
+    assert list(schema.model_fields) == ["title", "price", "in_stock"]

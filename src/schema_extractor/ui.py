@@ -89,6 +89,15 @@ CUSTOM_EXAMPLE = [
     {"name": "key_figures", "type": "list of text", "required": False,
      "description": "Important numbers on the page, with their units"},
 ]
+CUSTOM_PRESETS = {
+    "Article": CUSTOM_EXAMPLE,
+    "Product": [
+        {"name": "title", "type": "text", "required": True, "description": "Product name"},
+        {"name": "price", "type": "number", "required": False,
+         "description": "Price as a number, without the currency"},
+        {"name": "in stock", "type": "boolean", "required": False, "description": ""},
+    ],
+}
 THEMES = ("Light", "Dark")
 
 SUBTITLE = (
@@ -98,6 +107,7 @@ SUBTITLE = (
 READY_HINT = ("Ready to run: an Apple earnings release is filled in. Press **Extract structured "
               "data**, or paste your own page.")
 EDIT_HINT = "Paste any public http(s) page, or pick a sample."
+URL_HINT = "Paste any public http(s) page."
 URL_HELP = "Public http(s) pages only. Pages behind a login or on a private network are refused."
 MODEL_HELP = ("Ollama runs on this machine. Hosted models receive the page text and may incur "
               "API charges.")
@@ -106,12 +116,11 @@ THEME_HELP_RUNNING = "Available when the run finishes."
 RUNNING_POINTER = ":material/hourglass_top: Working… the result appears in the Result panel."
 EMPTY_LEAD = "What happens when you press **Extract structured data**:"
 VALID_HELP = "Every field passed Pydantic validation for this schema."
-EMPTY_TILE_HELP = "Not found on the page. The schema allows this field to be empty."
 MOSTLY_EMPTY_HELP = ("The schema's key fields are empty even after the agent looked again, so "
                      "the page probably holds a different kind of data.")
 EMPTY_LEGEND = "— means the field wasn't found on the page."
-CUSTOM_LEAD = ("Works on any page. Add one row per field; the model fills them and Pydantic "
-               "checks each type. A required field left empty makes the agent retry.")
+CUSTOM_LEAD = ("One row per field, for any page. A required field left empty makes the agent "
+               "retry.")
 COMPARE_HELP = ("Run a second model on the same page at the same time and see both answers "
                 "side by side. Leave it off to use one model.")
 COMPARE_LEAD = ("Both models get the same page and schema. Their answers appear side by side, "
@@ -279,8 +288,9 @@ def remember_second_model() -> None:
     st.session_state.second_choice = st.session_state.backend_b
 
 
-def reset_custom() -> None:
-    st.session_state.custom_base = copy.deepcopy(CUSTOM_EXAMPLE)
+def reset_custom(preset: str = "Article") -> None:
+    """Replace the field list with a ready-made one (a fresh editor, so no edits linger)."""
+    st.session_state.custom_base = copy.deepcopy(CUSTOM_PRESETS[preset])
     st.session_state.custom_version += 1
 
 
@@ -366,17 +376,21 @@ def render_topbar(running: bool) -> None:
             st.title("Schema Extractor", anchor=False)
             st.markdown(SUBTITLE)
         with st.container(horizontal=True, width="content", vertical_alignment="center",
-                          gap="medium"):
-            with st.popover("Use from Claude or Cursor", icon=":material/hub:", type="tertiary"):
+                          gap="medium", key="topbar_controls"):
+            with st.popover("Use as an MCP tool", icon=":material/hub:", type="tertiary"):
                 st.markdown("**Run it as an MCP server**")
                 st.caption("The same extractor is an MCP tool for Claude Desktop, Cursor, "
                            "Claude Code and Codex.")
-                st.code("python -m schema_extractor.server", language="bash")
+                st.code("schema-extractor-mcp", language="bash")
                 st.code(mcp_client_config(st.session_state.backend), language="json")
-                st.caption("Tools: `extract_structured(url, schema, backend)` · "
-                           "`extract_custom(url, fields, backend)` · "
-                           "`extract_news_with_selectors(url, backend)` · `list_schemas()`. "
-                           "Setup for each client is in the README.")
+                st.markdown(
+                    "**Tools**\n"
+                    "- `extract_structured(url, schema, backend)`: a built-in schema\n"
+                    "- `extract_custom(url, fields, backend)`: fields you define\n"
+                    "- `extract_news_with_selectors(url, backend)`: news listings\n"
+                    "- `list_schemas()`"
+                )
+                st.caption("Setup for each client is in the README.")
             st.toggle("Dark mode", key="dark_mode", on_change=request_theme,
                       help=THEME_HELP_RUNNING if running else THEME_HELP)
 
@@ -399,13 +413,12 @@ def render_readiness(backend: str) -> None:
                        "then press Extract.")
         return
     key, _, _, account = HOSTED[backend]
-    if os.getenv(key):
-        st.caption(f":material/cloud: Uses {literal_markdown(model_id(backend))}.")
-    else:
+    if not os.getenv(key):
         st.caption(f":material/key: No `{key}` found. Add it to `.env` and restart the app.")
-    st.warning(f"{short_backend(backend)} (hosted) may incur API charges on your {account} "
-               "account. Nothing is sent until you press **Extract structured data**.",
-               icon=":material/payments:")
+    st.caption(f":orange[:material/payments: {short_backend(backend)} "
+               f"({literal_markdown(model_id(backend))}) is paid: it may incur API charges on "
+               f"your {account} account. Nothing is sent until you press **Extract structured "
+               "data**.]")
 
 
 def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
@@ -414,11 +427,15 @@ def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
     with st.container(border=True, key="card_inputs"):
         st.markdown("#### Try it", anchors=False)
         at_sample = state.url == SAMPLE_URL and state.schema == "earnings"
-        st.caption(READY_HINT if at_sample else EDIT_HINT)
+        samples_shown = state.schema != "custom" and not state.get("compare")
+        st.caption(READY_HINT if at_sample else EDIT_HINT if samples_shown else URL_HINT)
         st.text_input("Web page address", key="url", type="url", icon=":material/link:",
                       placeholder="https://investor.example.com/news/q3-results", help=URL_HELP)
-        st.pills("Or try a sample", options=list(SAMPLES), key="sample", on_change=use_sample,
-                 format_func=lambda name: f"{name} earnings")
+        # The custom-field table and the second model make the card tall; samples (earnings
+        # releases) are least useful there, so they step aside to keep Extract in view.
+        if samples_shown:
+            st.pills("Or try a sample", options=list(SAMPLES), key="sample",
+                     on_change=use_sample, format_func=lambda name: f"{name} earnings")
         schema_col, backend_col = st.columns(2)
         schema = schema_col.selectbox("What to extract", options=SCHEMA_OPTIONS, key="schema",
                                       format_func=SCHEMA_LABELS.get)
@@ -437,7 +454,7 @@ def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
                 st.caption(f":material/error: {SAME_MODEL}")
         if schema == "custom":
             render_custom_editor()
-        else:
+        elif not compare:  # the Result card lists the fields too; keep the card short
             fields = schema_fields(SCHEMAS[schema])
             leaves = [row["Field"] for row in fields if not row["Type"].startswith("List of ")]
             st.caption(f"Best for {BEST_FOR[schema]}. You'll get: " + ", ".join(leaves))
@@ -451,15 +468,12 @@ def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
         elif second == backend:
             pass  # the "pick two different models" hint is already shown above
         elif second:
-            hosted = [short_backend(name) for name in (backend, second) if name != "ollama"]
-            cost = (f" Sends the page text to {join_words(hosted)}; may incur API charges."
-                    if hosted else "")
-            st.caption("Runs both models at the same time on the same page." + cost)
+            st.caption("Runs both models at the same time on the same page.")
         elif backend == "ollama":
-            st.caption("Usually 5–15 s for a single page on this machine. Nothing is sent to a "
+            st.caption("Usually under 15 s for a page on this machine. Nothing is sent to a "
                        "model until you press the button.")
         else:
-            st.caption(f"Sends the page text to {short_backend(backend)}. May incur API charges.")
+            st.caption(f"Sends the page text to {short_backend(backend)}.")
         return st.container()
 
 
@@ -475,13 +489,15 @@ def render_custom_editor() -> None:
         key=editor_key(), num_rows="dynamic", hide_index=True,
         width="stretch",
         column_config={
-            "name": st.column_config.TextColumn("Field", max_chars=MAX_NAME,
+            "name": st.column_config.TextColumn("Field", max_chars=MAX_NAME, width=110,
                                                 help="e.g. price or release date"),
             "type": st.column_config.SelectboxColumn("Type", options=list(get_args(FieldType)),
-                                                     required=True, default="text"),
-            "required": st.column_config.CheckboxColumn("Required", default=False),
+                                                     required=True, default="text", width=90),
+            "required": st.column_config.CheckboxColumn("Req.", default=False, width=70,
+                                                        help="Required"),
             "description": st.column_config.TextColumn(
-                "Hint for the model", max_chars=MAX_DESCRIPTION, width="large"),
+                "Hint", max_chars=MAX_DESCRIPTION, width="large",
+                help="Optional hint for the model, e.g. Price in USD"),
         },
     )
     spec, error = custom_spec()
@@ -492,10 +508,13 @@ def render_custom_editor() -> None:
         else:
             required = sum(field["required"] for field in spec)
             noun = "field" if len(spec) == 1 else "fields"
-            st.caption(f":material/check_circle: {len(spec)} {noun}, {required} required. "
-                       "Names are saved as snake_case.")
-        st.button("Reset fields", type="tertiary", icon=":material/restart_alt:",
-                  on_click=reset_custom, key="reset_custom")
+            st.caption(f":material/check_circle: {len(spec)} {noun}, {required} required")
+        with st.container(horizontal=True, width="content", gap="small",
+                          vertical_alignment="center"):
+            st.caption("Start from:")
+            for preset in CUSTOM_PRESETS:
+                st.button(preset, type="tertiary", on_click=reset_custom, args=(preset,),
+                          key=f"preset_{preset.lower()}")
 
 
 def render_input_error(slot: st.delta_generator.DeltaGenerator) -> None:
@@ -543,7 +562,7 @@ async def drive_pair(url: str, schema: str | type[BaseModel], backends: tuple[st
             if task.done() and name not in finished:
                 finished[name] = now
         parts = [f"{short_backend(name)} {finished[name]:.1f} s ✓" if name in finished
-                 else f"{short_backend(name)} {now:.1f} s…" for name in backends]
+                 else f"{short_backend(name)} {now:.1f} s · running" for name in backends]
         clock.html(f'<div class="se-clock se-pair">{"&nbsp;&nbsp;·&nbsp;&nbsp;".join(parts)}</div>')
         waiting = [task for task in tasks.values() if not task.done()]
         if not waiting:
@@ -646,13 +665,11 @@ def attempt_extraction(settings: tuple[str, str, str, str, str]) -> None:
                 state.last_error = {"view": describe_error(exc, backend, schema),
                                     "settings": settings[:4]}
                 state.run_done = state.get("run_token")
-                state.error_toast = True
             else:
                 state[RUN_KEY] = run_record(url, schema, backend, fields, sig,
                                             time.perf_counter() - started, run)
                 state.run_done = state.get("run_token")
                 st.query_params["run"] = run_store().put(snapshot())
-                state.success_toast = True
 
 
 def compare_models(settings: tuple[str, str, str, str, str], target: str | type[BaseModel],
@@ -679,7 +696,6 @@ def compare_models(settings: tuple[str, str, str, str, str], target: str | type[
     state[COMPARE_KEY] = {"settings": settings, "sides": sides, "finished_at": datetime.now()}
     state.run_done = state.get("run_token")
     st.query_params["run"] = run_store().put(snapshot())
-    state.compare_toast = True
 
 
 # ---------- result ----------
@@ -693,10 +709,10 @@ def render_error(error: ErrorView, key: str = "error") -> None:
     if error.code:
         st.code(error.code, language="bash")
     if error.action == "sample":
-        st.button("Try the Apple sample instead", icon=":material/restart_alt:", type="tertiary",
+        st.button("Try the Apple sample instead", icon=":material/restart_alt:",
                   on_click=load_sample, key=f"{key}_sample")
     elif error.action == "recheck":
-        st.button("Check again", icon=":material/refresh:", type="tertiary",
+        st.button("Check again", icon=":material/refresh:",
                   on_click=recheck_ollama, key=f"{key}_recheck")
 
 
@@ -712,17 +728,13 @@ def render_empty(schema: str, backend: str, second: str = "") -> None:
         "3 retries."
     )
     if schema == "custom":
-        spec, _ = custom_spec()
-        if spec is None:
-            return
-        model = build_model(spec)
-    else:
-        model = SCHEMAS[schema]
+        return  # the field table on the left already shows them
     st.markdown("**Fields you'll get**")
     st.dataframe(
-        schema_fields(model),
+        schema_fields(SCHEMAS[schema]),
         hide_index=True,
-        column_config={"Required": st.column_config.CheckboxColumn("Required"),
+        column_config={"Type": st.column_config.TextColumn(width="medium"),
+                       "Required": st.column_config.CheckboxColumn("Required"),
                        "Description": st.column_config.TextColumn(width="large")},
     )
 
@@ -733,17 +745,13 @@ def mostly_empty(run: dict[str, Any]) -> bool:
     return bool(keys) and len(extractor.missing_key_fields(run["schema"], run["output"])) == len(keys)
 
 
-def render_highlights(schema: str, output: dict[str, Any]) -> bool:
-    """Headline tiles; returns whether any of them is empty."""
-    names = [name for name in HIGHLIGHTS.get(schema, ()) if name in output]
-    any_empty = False
+def render_highlights(schema: str, output: dict[str, Any]) -> None:
+    """Headline tiles for the key values that were found (empty ones stay in the table)."""
+    names = [name for name in HIGHLIGHTS.get(schema, ())
+             if name in output and cell(output[name]) != EMPTY]
     # Equal-width tiles; st.columns stacks them full-width on narrow screens.
     for column, name in zip(st.columns(len(names)) if names else [], names):
-        value = cell(output[name])
-        any_empty |= value == EMPTY
-        column.metric(field_label(name), literal_markdown(value), border=True,
-                      help=EMPTY_TILE_HELP if value == EMPTY else None)
-    return any_empty
+        column.metric(field_label(name), literal_markdown(cell(output[name])), border=True)
 
 
 def render_tables(output: dict[str, Any]) -> None:
@@ -815,21 +823,25 @@ def render_result(run: dict[str, Any]) -> None:
                    f"{BACKEND_LABELS[run['backend']]}{model}")
         st.link_button(f"Source: {literal_markdown(short_url(run['url']))}", run["url"],
                        type="tertiary", icon=":material/open_in_new:", help="Open the source page")
-        if render_highlights(run["schema"], output):
-            st.caption(EMPTY_LEGEND)
+        if not mostly_empty(run):
+            render_highlights(run["schema"], output)
         if stats:
             render_timing(stats, run["backend"])
         fields_tab, json_tab, code_tab = st.tabs(
             [":material/table: Fields", ":material/data_object: JSON", ":material/code: Use in code"])
         with fields_tab:
             render_tables(output)
+            if any(cell(value) == EMPTY for value in output.values()):
+                st.caption(EMPTY_LEGEND)
         with json_tab:
-            st.code(run["json"], language="json")
+            st.code(run["json"], language="json", wrap_lines=True)
         with code_tab:
             st.caption("Same extraction from an MCP client:")
-            st.code(mcp_call_json(*settings[:3], fields=run.get("fields")), language="json")
+            st.code(mcp_call_json(*settings[:3], fields=run.get("fields")), language="json",
+                    wrap_lines=True)
             st.caption("Or from Python:")
-            st.code(python_snippet(*settings[:3], fields=run.get("fields")), language="python")
+            st.code(python_snippet(*settings[:3], fields=run.get("fields")), language="python",
+                    wrap_lines=True)
 
 
 def comparison_json(comparison: dict[str, Any]) -> str:
@@ -861,13 +873,13 @@ def render_side(side: dict[str, Any]) -> None:
             st.badge(f"Self-repaired · {stats.retries} {noun}", icon=":material/autorenew:",
                      color="violet")
         else:
-            st.badge("Passed on first try", icon=":material/check:", color="green")
+            st.badge("Passed on first try", icon=":material/check:", color="gray")
         output = run["output"]
         filled = sum(cell(value) != EMPTY for value in output.values())
         model = f" · {literal_markdown(stats.model_name)}" if stats and stats.model_name else ""
         st.caption(f"{filled} of {len(output)} fields · {run['elapsed']:.1f} s{model}")
         if stats:
-            st.html(timing_bar_html(timing_segments(stats)))
+            st.html(timing_bar_html(timing_segments(stats), compact=True))
             st.caption(timing_summary(stats, short_backend(name)))
 
 
@@ -906,13 +918,16 @@ def draw_comparison(comparison: dict[str, Any]) -> None:
             render_side(side)
     if any(runs):
         st.markdown("**Field by field**")
-        st.dataframe(rows, hide_index=True,
+        marks = {"Same": "✓ Same", "Different": "✕ Different"}
+        shown = [{**row, "Agreement": marks.get(row["Agreement"], row["Agreement"])}
+                 for row in rows]
+        st.dataframe(shown, hide_index=True,
                      column_config={"Field": st.column_config.TextColumn(width="small")})
     tabs = st.tabs([f":material/data_object: {label} JSON" for label in labels])
     for tab, run, side in zip(tabs, runs, (first, second)):
         with tab:
             if run:
-                st.code(run["json"], language="json")
+                st.code(run["json"], language="json", wrap_lines=True)
             else:
                 st.caption(f"No result: {side['error'].message}")
 
@@ -961,7 +976,6 @@ def render_result_card(running: bool) -> None:
                 render_empty(state.schema, state.backend, second_model())
         elif current_error():
             render_error(state.last_error["view"])
-            render_empty(state.schema, state.backend)
         elif last_run:
             render_result(last_run)
         else:
@@ -979,32 +993,10 @@ def render_result_card(running: bool) -> None:
 
 
 def show_toasts() -> None:
-    state = st.session_state
-    if state.pop("schema_switched", False):
+    """Only for changes made elsewhere on the page; results speak for themselves in the card."""
+    if st.session_state.pop("schema_switched", False):
         st.toast("Sample loaded. Switched to Earnings report to match it.",
                  icon=":material/swap_horiz:")
-    if state.pop("compare_toast", False) and (comparison := state.get(COMPARE_KEY)):
-        failed = [short_backend(side["backend"]) for side in comparison["sides"] if side["error"]]
-        if failed:
-            st.toast(f"{join_words(failed)} failed. Details in the Result panel.",
-                     icon=":material/error:")
-        else:
-            st.toast("Both models finished. Compare them in the Result panel.",
-                     icon=":material/compare_arrows:")
-    if state.pop("error_toast", False):
-        st.toast("Extraction failed. Details in the Result panel.", icon=":material/error:")
-    if state.pop("success_toast", False) and (run := state.get(RUN_KEY)):
-        stats: ExtractionStats | None = run.get("stats")
-        filled = sum(cell(value) != EMPTY for value in run["output"].values())
-        if mostly_empty(run):
-            st.toast(f"Only {filled} of {len(run['output'])} fields found. This page may not "
-                     f"contain {SCHEMA_LABELS[run['schema']]} data.", icon=":material/warning:")
-        elif stats and stats.retries:
-            st.toast(f"Self-repaired and validated in {run['elapsed']:.1f} s "
-                     f"({len(stats.model_calls)} calls)", icon=":material/autorenew:")
-        else:
-            st.toast(f"Validated {filled} of {len(run['output'])} fields in "
-                     f"{run['elapsed']:.1f} s", icon=":material/verified:")
 
 
 # ---------- page ----------

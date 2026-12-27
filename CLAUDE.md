@@ -28,6 +28,11 @@ hosted Claude / Gemini.
 - **Local reasoning is off** (`OLLAMA_REASONING_EFFORT=none`, sent as `reasoning_effort`;
   Ollama's OpenAI-compatible API ignores `think`). With it on, Qwen 3 took minutes per page.
 - **MCP tools default to `MODEL_BACKEND`**, never to a paid model.
+- **Ollama uses native (schema-constrained) output** (`NativeOutput`, `OLLAMA_OUTPUT_MODE=native`).
+  In tool mode Qwen 3 wrote prose before the JSON (30–100 s, invalid-JSON retries, wrong products).
+  Native mode does not show field descriptions to the model; putting the schema in the prompt
+  made answers worse, so the system prompt only adds a rule to keep currency symbols and units.
+  Custom number fields reject inf/nan. `OLLAMA_OUTPUT_MODE=tool` is the slower fallback.
 - **Demo UI (`ui.py`) rules:** never change a widget's `disabled=` during a run (Streamlit drops
   the value typed in that rerun); runs are locked with `inert` instead. The theme toggle writes
   Streamlit's `stActiveTheme-<path>-v2` localStorage key and reloads; inputs, result and errors

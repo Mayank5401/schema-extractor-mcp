@@ -98,7 +98,8 @@ def test_demo_ui_shows_validated_result_and_marks_it_stale(monkeypatch):
     app, calls = _app_with_result(monkeypatch, result)
 
     assert calls == [(app.text_input[0].value, "earnings", "ollama")]
-    assert [m.label for m in app.metric] == ["Revenue", "Net income", "Diluted EPS"]
+    # Only found values get a headline tile; the empty net income stays in the table.
+    assert [m.label for m in app.metric] == ["Revenue", "Diluted EPS"]
     assert app.metric[0].value == r"\$124\.3 billion"  # escaped: page text is never Markdown
     assert any("3 of 6 fields filled" in c.value for c in app.caption)
     assert not app.warning
@@ -106,9 +107,8 @@ def test_demo_ui_shows_validated_result_and_marks_it_stale(monkeypatch):
     app.selectbox[1].set_value("claude").run()
 
     assert len(calls) == 1  # changing settings never calls the model
-    warnings = [w.value for w in app.warning]
-    assert any("API charges" in w for w in warnings)
-    assert any("previous result" in w for w in warnings)
+    assert any("API charges" in c.value for c in app.caption)
+    assert any("previous result" in w.value for w in app.warning)
 
 
 def test_demo_ui_previews_nested_schema_fields():
@@ -156,7 +156,7 @@ def test_demo_ui_shows_where_the_time_went(monkeypatch):
     app, _ = _app_with_result(monkeypatch, EarningsSummary(company="Apple"))
 
     assert any(
-        "Page fetch 2.2 s · Ollama 39.9 s · 1 call · 4.4k in / 142 out tokens · no retries"
+        "Page load 2.2 s · Ollama 40.0 s · 1 call · 4.4k in / 142 out tokens · no retries"
         in c.value
         for c in app.caption
     )

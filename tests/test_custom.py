@@ -154,3 +154,11 @@ def test_a_built_in_class_keeps_its_key_fields():
     from schema_extractor.schemas import SCHEMAS
 
     assert _resolve_schema(SCHEMAS["earnings"]) == ("earnings", SCHEMAS["earnings"])
+
+
+def test_number_fields_reject_infinity_and_nan():
+    model = build_model([{"name": "price", "type": "number"}])
+    assert model(price=51.77).price == 51.77
+    for junk in ("inf", "-inf", "nan"):
+        with pytest.raises(ValidationError):
+            model(price=float(junk))
