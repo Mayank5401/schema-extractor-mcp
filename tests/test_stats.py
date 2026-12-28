@@ -94,6 +94,9 @@ async def test_fetch_page_records_each_browser_step(monkeypatch):
             return "<body><p>Body text</p></body>"
 
     class Context:
+        async def add_init_script(self, script):
+            assert "RTCPeerConnection" in script
+
         async def route(self, pattern, handler):
             pass
 
@@ -110,7 +113,7 @@ async def test_fetch_page_records_each_browser_step(monkeypatch):
     class Playwright:
         class chromium:
             @staticmethod
-            async def launch():
+            async def launch(**options):
                 return Browser()
 
         async def __aenter__(self):
