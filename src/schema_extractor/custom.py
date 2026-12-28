@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    FiniteFloat,
     StringConstraints,
     TypeAdapter,
     ValidationError,
@@ -23,7 +24,7 @@ from pydantic import (
 FieldType = Literal["text", "number", "integer", "boolean", "list of text"]
 FIELD_TYPES: dict[str, Any] = {
     "text": str,
-    "number": float,
+    "number": FiniteFloat,  # inf/nan fail validation, so they trigger self-repair
     "integer": int,
     "boolean": bool,
     "list of text": list[str],

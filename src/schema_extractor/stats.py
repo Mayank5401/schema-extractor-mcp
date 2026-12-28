@@ -16,6 +16,21 @@ from pydantic import BaseModel
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse
 
 MAX_REASON_CHARS = 200
+# What self-repair tells the model. Kept here so the UI can summarise each reason in a
+# few words (ui_helpers.short_reason) without matching free-form text.
+EMPTY_RETRY = (
+    "The extraction came back empty. Re-inspect the HTML, locate the repeating elements "
+    "that actually hold the data, and extract them again."
+)
+KEY_FIELDS_RETRY_PREFIX = "These key fields came back empty: "
+
+
+def key_fields_retry(missing: list[str]) -> str:
+    return (
+        f"{KEY_FIELDS_RETRY_PREFIX}{', '.join(missing)}. Look through the visible text and "
+        "tables again and fill any that are on the page. If the page really does not "
+        "contain them, return null for them again."
+    )
 
 # Fetch-step timings for the extraction running in the current task, or None when the
 # caller is not collecting them (e.g. the news-selector tool).
@@ -97,8 +112,15 @@ class ExtractionRun:
 
 
 def _truncate(text: str) -> str:
+    """Collapse whitespace and cut long text at a word boundary, ending with "…"."""
     text = " ".join(text.split())
-    return text if len(text) <= MAX_REASON_CHARS else text[: MAX_REASON_CHARS - 1] + "…"
+    if len(text) <= MAX_REASON_CHARS:
+        return text
+    cut = text[: MAX_REASON_CHARS - 1]
+    # Cut at a space only when it is near the limit, so a long URL or path keeps its text.
+    if cut.rfind(" ") > MAX_REASON_CHARS // 2:
+        cut = cut.rsplit(" ", 1)[0]
+    return (cut.rstrip(" .,;:") or cut) + "…"
 
 
 def retry_reason(content: Any) -> str:

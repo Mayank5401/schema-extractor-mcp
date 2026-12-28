@@ -17,6 +17,34 @@ ReasoningEffort = Literal["none", "minimal", "low", "medium", "high"]
 DEFAULT_OLLAMA_REASONING: ReasoningEffort = "none"
 
 
+OutputMode = Literal["native", "tool"]
+# Small local models often answer a tool-output request with a page of prose first (Qwen 3
+# on long pages: 600-2,000 tokens, 30-100 s, and sometimes a wrong product). Ollama can
+# constrain decoding to the schema instead, which removes that and invalid-JSON retries.
+DEFAULT_OLLAMA_OUTPUT: OutputMode = "native"
+
+
+def ollama_output_mode() -> OutputMode:
+    """Read OLLAMA_OUTPUT_MODE: 'native' (schema-constrained JSON) or 'tool' (tool calls)."""
+    value = os.getenv("OLLAMA_OUTPUT_MODE", DEFAULT_OLLAMA_OUTPUT).strip().lower()
+    if value not in get_args(OutputMode):
+        raise ValueError(f"OLLAMA_OUTPUT_MODE must be one of: {', '.join(get_args(OutputMode))}")
+    return cast(OutputMode, value)
+
+
+def uses_native_output(model: Model, backend: str | None = None) -> bool:
+    """Whether to ask this model for schema-constrained JSON instead of an output tool.
+
+    Only the Ollama backend's OpenAI-compatible model qualifies; hosted models and test
+    doubles keep tool output, which they follow reliably.
+    """
+    from pydantic_ai.models.openai import OpenAIChatModel
+
+    name = (backend or os.getenv("MODEL_BACKEND", "ollama")).lower()
+    return (name == "ollama" and isinstance(model, OpenAIChatModel)
+            and ollama_output_mode() == "native")
+
+
 def ollama_reasoning_effort() -> ReasoningEffort | None:
     """Read OLLAMA_REASONING_EFFORT; 'default' leaves the choice to the model."""
     value = os.getenv("OLLAMA_REASONING_EFFORT", DEFAULT_OLLAMA_REASONING).strip().lower()

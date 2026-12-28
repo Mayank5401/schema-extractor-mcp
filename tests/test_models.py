@@ -45,3 +45,56 @@ def test_ollama_reasoning_rejects_unknown_levels(monkeypatch):
     monkeypatch.setenv("OLLAMA_REASONING_EFFORT", "off")
     with pytest.raises(ValueError, match="OLLAMA_REASONING_EFFORT must be one of"):
         get_model("ollama")
+
+
+def test_ollama_uses_schema_constrained_output_by_default(monkeypatch):
+    from pydantic_ai.models.function import FunctionModel
+
+    from schema_extractor.models import get_model, uses_native_output
+
+    monkeypatch.delenv("OLLAMA_OUTPUT_MODE", raising=False)
+    assert uses_native_output(get_model("ollama"), "ollama")
+    # Test doubles and hosted backends keep tool output.
+    assert not uses_native_output(FunctionModel(lambda m, i: None), "ollama")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    assert not uses_native_output(get_model("claude"), "claude")
+
+
+def test_ollama_output_mode_can_be_switched_back_to_tools(monkeypatch):
+    import pytest
+
+    from schema_extractor.models import get_model, ollama_output_mode, uses_native_output
+
+    monkeypatch.setenv("OLLAMA_OUTPUT_MODE", "tool")
+    assert not uses_native_output(get_model("ollama"), "ollama")
+    monkeypatch.setenv("OLLAMA_OUTPUT_MODE", "json")
+    with pytest.raises(ValueError, match="native, tool"):
+        ollama_output_mode()
+
+
+def test_the_extractor_asks_ollama_for_native_output(monkeypatch):
+    """The agent gets a NativeOutput spec for Ollama and the plain schema otherwise."""
+    import asyncio
+
+    from pydantic_ai import NativeOutput
+
+    from schema_extractor import extractor
+
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def fake_agent(model, *, output_type, **kwargs):
+        seen.append(output_type)
+        raise Stop
+
+    monkeypatch.setattr(extractor, "Agent", fake_agent)
+    monkeypatch.delenv("OLLAMA_OUTPUT_MODE", raising=False)
+    for backend in ("ollama", "claude"):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+        try:
+            asyncio.run(extractor.extract_with_stats("https://example.com", "product", backend))
+        except Stop:
+            pass
+    assert isinstance(seen[0], NativeOutput) and not isinstance(seen[1], NativeOutput)

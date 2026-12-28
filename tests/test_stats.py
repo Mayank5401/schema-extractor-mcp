@@ -166,7 +166,7 @@ def test_model_calls_include_failed_attempt_time():
 
 def test_timing_summary_reads_as_one_line():
     assert timing_summary(_stats(), "Claude") == (
-        "Page fetch 2.2 s · Claude 12.9 s · 1 call · 11.7k in / 1.5k out tokens · no retries"
+        "Page load 2.2 s · Claude 13.1 s · 1 call · 11.7k in / 1.5k out tokens · no retries"
     )
     retried = _stats(
         model_calls=(

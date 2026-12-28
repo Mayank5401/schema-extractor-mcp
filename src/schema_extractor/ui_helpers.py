@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
-from schema_extractor.stats import ExtractionStats
+from schema_extractor.stats import EMPTY_RETRY, KEY_FIELDS_RETRY_PREFIX, ExtractionStats
 
 ACRONYMS = {"eps": "EPS", "url": "URL"}
 PLAIN_TYPES: dict[Any, str] = {str: "Text", bool: "Yes / No", int: "Number", float: "Number"}
@@ -104,11 +104,15 @@ def _plural(count: int, word: str, plural: str | None = None) -> str:
 
 
 def timing_summary(stats: ExtractionStats, model_label: str) -> str:
-    """One line on where the time went, e.g. ``Page fetch 2.2 s · Claude 12.9 s · …``."""
+    """One line on where the time went, e.g. ``Page load 2.2 s · Claude 12.9 s · …``.
+
+    The numbers match the timing bar above it: setup counts as page load, and validation
+    as model time. The timing breakdown table lists each step on its own.
+    """
     known = [call.seconds for call in stats.model_calls if call.seconds is not None]
-    model_time = seconds_text(sum(known)) if known else EMPTY
+    model_time = seconds_text(sum(known) + stats.other_seconds) if known else EMPTY
     parts = [
-        f"Page fetch {seconds_text(stats.fetch_seconds)}",
+        f"Page load {seconds_text(stats.setup_seconds + stats.fetch_seconds)}",
         f"{model_label} {model_time}",
         _plural(len(stats.model_calls), "call"),
     ]
@@ -230,14 +234,40 @@ def join_words(words: list[str]) -> str:
     return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 2 else words)
 
 
+def short_reason(reason: str | None) -> str:
+    """A retry reason in a few plain words, e.g. "revenue and diluted EPS came back empty".
+
+    The full text stays in the timing breakdown; this is for the one-line explanation.
+    """
+    text = (reason or "").strip().rstrip("…").strip()
+    if not text:
+        return "it failed validation"
+    if text.startswith(KEY_FIELDS_RETRY_PREFIX):
+        names = text[len(KEY_FIELDS_RETRY_PREFIX):].split(".")[0]
+        labels = [field_label(name.strip()) for name in names.split(",") if name.strip()]
+        return f"{join_words(labels)} came back empty"
+    if text.startswith(EMPTY_RETRY.split(".")[0]):
+        return "the answer was empty"
+    if "Invalid JSON" in text:
+        return "the answer wasn't valid JSON"
+    if text.startswith("Failed validation, "):
+        detail = text[len("Failed validation, "):]
+        location, _, message = detail.partition(": ")
+        if message:
+            name = field_label(location.split(".")[0])
+            return f"{name}: {message[:1].lower()}{message[1:]}".rstrip(".")
+        return detail.rstrip(".")
+    return re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0].rstrip(".")
+
+
 def repair_story(stats: ExtractionStats) -> str | None:
-    """Markdown telling what self-repair did, one sentence per rejected call."""
+    """Markdown telling what self-repair did, one short sentence per rejected call."""
     calls = stats.model_calls
     if len(calls) < 2:
         return None
     sentences = []
     for number, call in enumerate(calls[1:], start=1):
-        reason = literal_markdown(call.retry_reason or "it failed validation").rstrip(".")
+        reason = literal_markdown(short_reason(call.retry_reason))
         sentences.append(f"Call {number} was rejected: {reason}.")
     last = len(calls)
     if len(calls) == 2:

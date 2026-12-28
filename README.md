@@ -12,6 +12,8 @@ URL + Pydantic schema ──▶ [Playwright fetch] ──▶ [LLM extract] ─�
                                                       └──── retry ◀─────┘
 ```
 
+![Demo: an Apple earnings release extracted and validated on a local model; self-repair on Hacker News, where the first answer is rejected and retried; custom fields on a book page; dark mode](https://raw.githubusercontent.com/Mayank5401/schema-extractor-mcp/main/docs/screenshots/demo.gif)
+
 ## Quickstart
 
 Requires Python 3.11 or newer.
@@ -60,8 +62,8 @@ Open the local address Streamlit prints (usually `http://127.0.0.1:8501`).
   is sent to any model until you press **Extract structured data**, and pressing Enter in
   the address box does not start a run. Choose **Custom fields** to define your own schema
   in a table: a name, a type (text, number, integer, boolean, list of text), whether it is
-  required, and an optional hint for the model. Required fields that come back empty make
-  the agent retry.
+  required, and an optional hint for the model. **Start from** loads an Article or a Product
+  example. Required fields that come back empty make the agent retry.
 - **Compare with a second model** (optional, off by default). Turn it on to pick a second
   model; Extract then runs both at the same time on the same page. The Result card shows
   each model's outcome, time and tokens side by side, a field-by-field table of where they
@@ -77,12 +79,20 @@ Open the local address Streamlit prints (usually `http://127.0.0.1:8501`).
   name the cause and offer one next step (for example `ollama serve`, or loading the sample
   when a site blocks automated browsers). A result whose settings you have since changed is
   marked as a previous result and names what changed.
-- **Top bar.** **Use from Claude or Cursor** shows the MCP server command and client
+- **Top bar.** **Use as an MCP tool** shows the MCP server command, its tools and client
   config. **Dark mode** switches theme; the page reloads and keeps your inputs and result.
 
 The local model defaults to `qwen3:8b` (change it with `OLLAMA_MODEL`). Its "thinking"
 mode is turned off for extraction, which cut a typical run from about 45 s to under 15 s;
 set `OLLAMA_REASONING_EFFORT` (`low`, `medium`, `high`, or `default`) to turn it back on.
+
+Ollama answers in schema-constrained JSON (`OLLAMA_OUTPUT_MODE=native`, the default), so
+the model cannot reply with prose first; that took typical runs from 30–100 s to under
+15 s. In this mode the model sees the field names and types but not the field
+descriptions or custom-field hints, and on a page without the data it can return a
+number where the honest answer is empty. `OLLAMA_OUTPUT_MODE=tool` uses tool calls
+instead: more conservative, but often minutes per page. Claude and Gemini always use
+tool calls.
 
 The light and dark palettes live in `.streamlit/config.toml`, so start Streamlit from the
 project root. The app follows your system setting until you use the toggle, and it hides
