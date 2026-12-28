@@ -99,6 +99,13 @@ project root. The app follows your system setting until you use the toggle, and 
 Streamlit's developer menu for clean recordings; set `toolbarMode = "developer"` there
 while debugging.
 
+### Host it as a public demo
+
+`PUBLIC_DEMO=1` turns the UI into a public demo that runs on your API key with limits:
+only the models you list (default Gemini, which has a free tier), only the sample sites,
+and a run limit per visit and per day. [docs/public-demo.md](https://github.com/Mayank5401/schema-extractor-mcp/blob/main/docs/public-demo.md) covers the
+settings and a free Hugging Face Spaces setup from [`deploy/huggingface/`](https://github.com/Mayank5401/schema-extractor-mcp/tree/main/deploy/huggingface).
+
 ## Run as an MCP server (Claude Desktop / Cursor)
 
 ```bash

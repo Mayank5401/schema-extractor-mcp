@@ -19,7 +19,7 @@ import streamlit as st
 from pydantic import BaseModel
 from streamlit.runtime.scriptrunner_utils.exceptions import ScriptControlException
 
-from schema_extractor import extractor, ui_helpers
+from schema_extractor import extractor, public_demo, ui_helpers
 from schema_extractor.compare import agreement, compare_rows, speed_note
 from schema_extractor.custom import (
     EDITOR_COLUMNS,
@@ -68,6 +68,12 @@ SAMPLES = {
     "Apple Q1 FY25": SAMPLE_URL,
     "Apple Q4 FY25": "https://www.apple.com/newsroom/2025/10/apple-reports-fourth-quarter-results/",
 }
+# The public demo's samples: one per built-in schema, each on a site it may read.
+PUBLIC_SAMPLES = {
+    "Apple Q1 FY25 earnings": (SAMPLE_URL, "earnings"),
+    "Hacker News front page": ("https://news.ycombinator.com/", "news"),
+    "Bulbasaur product page": ("https://scrapeme.live/shop/Bulbasaur/", "product"),
+}
 # Headline fields shown as large tiles above the full result table.
 HIGHLIGHTS = {
     "earnings": ("revenue", "net_income", "diluted_eps"),
@@ -75,7 +81,7 @@ HIGHLIGHTS = {
 }
 HOSTED = {
     "claude": ("ANTHROPIC_API_KEY", "CLAUDE_MODEL", "claude-haiku-4-5", "Anthropic"),
-    "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-1.5-flash", "Google"),
+    "gemini": ("GEMINI_API_KEY", "GEMINI_MODEL", "gemini-3.5-flash-lite", "Google"),
 }
 RUN_KEY = "last_run"
 COMPARE_KEY = "last_compare"
@@ -98,6 +104,10 @@ CUSTOM_PRESETS = {
         {"name": "in stock", "type": "boolean", "required": False, "description": ""},
     ],
 }
+DEMO_MODEL_HELP = ("This public demo runs on the site owner's API key. The page text is sent "
+                   "to the model's provider. Run it yourself for a free local model.")
+DEMO_LIMITS_HELP = ("A shared demo, so runs are limited per visit and per day. Run it yourself "
+                    "for any page and no limits.")
 THEMES = ("Light", "Dark")
 
 SUBTITLE = (
@@ -189,6 +199,56 @@ def model_id(backend: str) -> str:
     return os.getenv(env, default)
 
 
+def has_key(backend: str) -> bool:
+    if backend == "gemini":  # the Google client reads either name
+        return bool(os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"))
+    return bool(os.getenv(HOSTED[backend][0]))
+
+
+def samples() -> dict[str, tuple[str, str]]:
+    """Sample pages and the schema each one fits, keyed by the label on its button."""
+    if DEMO:
+        return {label: spec for label, spec in PUBLIC_SAMPLES.items()
+                if public_demo.host_allowed(spec[0], DEMO.hosts)}
+    return {name: (url, "earnings") for name, url in SAMPLES.items()}
+
+
+def backend_options() -> list[str]:
+    return list(DEMO.backends) if DEMO else list(BACKEND_LABELS)
+
+
+def demo_runs_left() -> int:
+    assert DEMO is not None
+    return max(DEMO.session_runs - st.session_state.get("demo_runs", 0), 0)
+
+
+def demo_hosts() -> str:
+    """The demo's sites as code spans, so Markdown can't turn them into links."""
+    assert DEMO is not None
+    return join_words([f"`{host.replace('`', '')}`" for host in DEMO.hosts])
+
+
+def demo_refusal(url: str) -> str | None:
+    """Why the public demo won't run this, or None after using one run of each allowance."""
+    assert DEMO is not None
+    try:
+        extractor._validate_url(url)
+    except ValueError:
+        return None  # refused by the extractor before any page load or model call
+    if not public_demo.host_allowed(url, DEMO.hosts):
+        return (f"This public demo only reads pages on {demo_hosts()}. Pick a sample, or run "
+                "the app yourself for any page.")
+    if st.session_state.backend != "ollama" and not has_key(st.session_state.backend):
+        return "This demo isn't set up yet. Please try again later."
+    if not demo_runs_left():
+        return (f"You've used this visit's {DEMO.session_runs} runs. Run the app yourself for "
+                "unlimited runs.")
+    if not public_demo.daily_budget(DEMO.daily_runs).take():
+        return "The demo has reached today's run limit. Please try again tomorrow."
+    st.session_state.demo_runs = st.session_state.get("demo_runs", 0) + 1
+    return None
+
+
 def editor_key() -> str:
     """Versioned, so resetting or restoring the field list starts a fresh editor."""
     return f"custom_fields_{st.session_state.custom_version}"
@@ -241,11 +301,13 @@ def schema_class_name(run: dict[str, Any]) -> str:
 
 def use_sample() -> None:
     """Copy the picked sample into the URL box; samples are earnings releases."""
-    if picked := st.session_state.sample:
-        st.session_state.url = SAMPLES[picked]
-        st.session_state.schema_switched = st.session_state.schema != "earnings"
-        st.session_state.schema = "earnings"
-    st.session_state.sample = None
+    state = st.session_state
+    if (picked := state.sample) and picked in samples():
+        state.url, schema = samples()[picked]
+        if state.schema != schema:
+            state.schema_switched = SCHEMA_LABELS[schema]
+        state.schema = schema
+    state.sample = None
 
 
 def load_sample() -> None:
@@ -306,7 +368,9 @@ def snapshot() -> dict[str, Any]:
 def request_theme() -> None:
     st.session_state.pending_theme = THEMES[1] if st.session_state.dark_mode else THEMES[0]
     # The theme applies on reload, which starts a new session; the URL carries this back.
-    st.query_params["run"] = run_store().put(snapshot())
+    # The visit's run count rides along once: a link shared later must not carry it.
+    st.query_params["run"] = run_store().put(
+        {**snapshot(), "demo_runs": st.session_state.get("demo_runs", 0)})
 
 
 # ---------- page setup ----------
@@ -327,6 +391,8 @@ def restore_from_url() -> None:
         state.custom_base = clean_rows(saved["custom_rows"])
         state.custom_version += 1
     state.compare, state.second_choice = saved.get("compare", (False, state.second_choice))
+    # Read once (the theme reload), then dropped so a shared link starts a fresh visit.
+    state.demo_runs = max(state.get("demo_runs", 0), saved.pop("demo_runs", 0))
     for key in (RUN_KEY, COMPARE_KEY, "last_error", "input_error"):
         if saved.get(key) is not None:
             state[key] = saved[key]
@@ -391,6 +457,9 @@ def render_topbar(running: bool) -> None:
                     "- `list_schemas()`"
                 )
                 st.caption("Setup for each client is in the README.")
+            if DEMO and DEMO.source_url.startswith(("https://", "http://")):
+                st.link_button("Source", DEMO.source_url, icon=":material/code:",
+                               type="tertiary", help="The code, and how to run it yourself")
             st.toggle("Dark mode", key="dark_mode", on_change=request_theme,
                       help=THEME_HELP_RUNNING if running else THEME_HELP)
 
@@ -413,7 +482,15 @@ def render_readiness(backend: str) -> None:
                        "then press Extract.")
         return
     key, _, _, account = HOSTED[backend]
-    if not os.getenv(key):
+    if DEMO:
+        if not has_key(backend):
+            st.caption(f":material/key: This demo isn't set up yet: the site owner needs to add "
+                       f"`{key}` as a secret.")
+        st.caption(f":material/public: Runs on {short_backend(backend)} "
+                   f"({literal_markdown(model_id(backend))}); the page text is sent to "
+                   f"{account}.")
+        return
+    if not has_key(backend):
         st.caption(f":material/key: No `{key}` found. Add it to `.env` and restart the app.")
     st.caption(f":orange[:material/payments: {short_backend(backend)} "
                f"({literal_markdown(model_id(backend))}) is paid: it may incur API charges on "
@@ -427,22 +504,36 @@ def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
     with st.container(border=True, key="card_inputs"):
         st.markdown("#### Try it", anchors=False)
         at_sample = state.url == SAMPLE_URL and state.schema == "earnings"
-        samples_shown = state.schema != "custom" and not state.get("compare")
-        st.caption(READY_HINT if at_sample else EDIT_HINT if samples_shown else URL_HINT)
+        samples_shown = state.schema != "custom" and not state.get("compare") and samples()
+        if at_sample and DEMO and DEMO.hosts:
+            st.caption("Ready to run: an Apple earnings release is filled in. Press **Extract "
+                       f"structured data**, pick another sample, or paste a page from "
+                       f"{demo_hosts()}.")
+        elif at_sample:
+            st.caption(READY_HINT)
+        elif DEMO and DEMO.hosts:
+            st.caption(f"{'Pick a sample, or paste' if samples_shown else 'Paste'} a page from "
+                       f"{demo_hosts()}.")
+        else:
+            st.caption(EDIT_HINT if samples_shown else URL_HINT)
         st.text_input("Web page address", key="url", type="url", icon=":material/link:",
                       placeholder="https://investor.example.com/news/q3-results", help=URL_HELP)
         # The custom-field table and the second model make the card tall; samples (earnings
         # releases) are least useful there, so they step aside to keep Extract in view.
         if samples_shown:
-            st.pills("Or try a sample", options=list(SAMPLES), key="sample",
-                     on_change=use_sample, format_func=lambda name: f"{name} earnings")
+            st.pills("Or try a sample", options=list(samples()), key="sample",
+                     on_change=use_sample,
+                     format_func=(lambda name: name) if DEMO else (lambda name: f"{name} earnings"))
         schema_col, backend_col = st.columns(2)
         schema = schema_col.selectbox("What to extract", options=SCHEMA_OPTIONS, key="schema",
                                       format_func=SCHEMA_LABELS.get)
-        backend = backend_col.selectbox("Model", options=list(BACKEND_LABELS), key="backend",
-                                        format_func=MODEL_OPTION_LABELS.get, help=MODEL_HELP)
-        compare = st.toggle("Compare with a second model", key="compare", help=COMPARE_HELP,
-                            on_change=pick_second_model)
+        backend = backend_col.selectbox(
+            "Model", options=backend_options(), key="backend",
+            format_func=(BACKEND_LABELS if DEMO else MODEL_OPTION_LABELS).get,
+            help=DEMO_MODEL_HELP if DEMO else MODEL_HELP)
+        # A comparison doubles the cost of a run, so the public demo leaves it out.
+        compare = False if DEMO else st.toggle("Compare with a second model", key="compare",
+                                               help=COMPARE_HELP, on_change=pick_second_model)
         second = None
         if compare:
             if "backend_b" not in state:
@@ -469,6 +560,10 @@ def render_inputs(running: bool) -> st.delta_generator.DeltaGenerator:
             pass  # the "pick two different models" hint is already shown above
         elif second:
             st.caption("Runs both models at the same time on the same page.")
+        elif DEMO:
+            st.caption(f"Sends the page text to {short_backend(backend)}. "
+                       f"{demo_runs_left()} of {DEMO.session_runs} runs left this visit.",
+                       help=DEMO_LIMITS_HELP)
         elif backend == "ollama":
             st.caption("Usually under 15 s for a page on this machine. Nothing is sent to a "
                        "model until you press the button.")
@@ -541,7 +636,10 @@ async def drive(url: str, schema: str | type[BaseModel], backend: str,
     """Run the extraction on this thread while a clock ticks in the status box."""
     started = time.perf_counter()
     # Looked up at call time so tests can replace the extractor.
-    task = asyncio.ensure_future(extractor.extract_with_stats(url, schema=schema, backend=backend))
+    # A public demo also refuses pages that redirect off its site list.
+    limits = {"allowed_hosts": DEMO.hosts} if DEMO and DEMO.hosts else {}
+    task = asyncio.ensure_future(extractor.extract_with_stats(url, schema=schema, backend=backend,
+                                                              **limits))
     while not task.done():
         clock.html(f'<div class="se-clock">{time.perf_counter() - started:.1f} s</div>')
         await asyncio.wait({task}, timeout=0.25)
@@ -643,6 +741,8 @@ def attempt_extraction(settings: tuple[str, str, str, str, str]) -> None:
                              "url": url, "fields": sig}
     elif second == backend:
         state.input_error = {"message": SAME_MODEL, "url": url, "models": (backend, second)}
+    elif DEMO and (refusal := demo_refusal(url)):
+        state.input_error = {"message": refusal, "url": url}
     if state.get("input_error"):  # start_run cleared any older one
         state.run_done = state.get("run_token")
     else:
@@ -708,7 +808,7 @@ def render_error(error: ErrorView, key: str = "error") -> None:
         st.caption(error.hint)
     if error.code:
         st.code(error.code, language="bash")
-    if error.action == "sample":
+    if error.action == "sample" and (not DEMO or public_demo.host_allowed(SAMPLE_URL, DEMO.hosts)):
         st.button("Try the Apple sample instead", icon=":material/restart_alt:",
                   on_click=load_sample, key=f"{key}_sample")
     elif error.action == "recheck":
@@ -994,21 +1094,33 @@ def render_result_card(running: bool) -> None:
 
 def show_toasts() -> None:
     """Only for changes made elsewhere on the page; results speak for themselves in the card."""
-    if st.session_state.pop("schema_switched", False):
-        st.toast("Sample loaded. Switched to Earnings report to match it.",
+    if label := st.session_state.pop("schema_switched", None):
+        st.toast(f"Sample loaded. Switched to {label} to match it.",
                  icon=":material/swap_horiz:")
 
 
 # ---------- page ----------
 
 st.set_page_config(page_title="Schema Extractor", page_icon=":material/data_object:", layout="wide")
-st.session_state.setdefault("url", SAMPLE_URL)
-st.session_state.setdefault("schema", "earnings")
-st.session_state.setdefault("backend", "ollama")
+try:
+    DEMO = public_demo.demo_config()
+except ValueError as exc:
+    st.error(f"Public demo settings: {exc}", icon=":material/settings:")
+    st.stop()
+# A public demo whose site list leaves out Apple starts on its first sample instead.
+START = ((SAMPLE_URL, "earnings") if not DEMO or public_demo.host_allowed(SAMPLE_URL, DEMO.hosts)
+         else next(iter(samples().values()), ("", "earnings")))
+st.session_state.setdefault("url", START[0])
+st.session_state.setdefault("schema", START[1])
+st.session_state.setdefault("backend", DEMO.backends[0] if DEMO else "ollama")
 st.session_state.setdefault("custom_base", copy.deepcopy(CUSTOM_EXAMPLE))
 st.session_state.setdefault("custom_version", 0)
 st.session_state.setdefault("second_choice", "claude")
 restore_from_url()
+if DEMO:  # also covers a restored run, or a model taken away since it ran
+    if st.session_state.backend not in DEMO.backends:
+        st.session_state.backend = DEMO.backends[0]
+    st.session_state.compare = False
 if st.session_state.schema != "custom":
     keep_custom_edits()
 

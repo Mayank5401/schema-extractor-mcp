@@ -88,6 +88,6 @@ def get_model(backend: str | None = None) -> Model:
         from pydantic_ai.models.google import GoogleModel
 
         # Reads GEMINI_API_KEY from the environment.
-        return GoogleModel(os.getenv("GEMINI_MODEL", "gemini-1.5-flash"))
+        return GoogleModel(os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"))
 
     raise ValueError(f"Unknown backend: {backend!r}. Use 'ollama', 'claude', or 'gemini'.")

@@ -40,6 +40,19 @@ hosted Claude / Gemini.
   rendered as Markdown or HTML. One press of Extract runs at most once (`run_token` /
   `run_done` in session state); an interrupted run restarts only if the inputs changed.
 
+- **Public demo mode** (`PUBLIC_DEMO=1`, `public_demo.py`): the UI runs on the owner's key, so it
+  offers only `PUBLIC_DEMO_BACKENDS` (default Gemini's free tier, `gemini-3.5-flash-lite`), reads only
+  `PUBLIC_DEMO_HOSTS` (exact host match), hides the comparison, and caps runs per session and per
+  day in memory. Refused runs never reach a model. Hosting files are in `deploy/huggingface/`.
+- **The page browser can reach public addresses only** (`egress.py`). Playwright routes only the
+  first request of a redirect chain, and Chromium does its own DNS lookups, so every connection goes
+  through a local proxy that checks the destination and connects to the exact address it checked.
+  This covers redirects, fetch/XHR, WebSockets and DNS rebinding; nothing is sent to a refused host.
+  NAT64/6to4/IPv4-mapped addresses are judged by the IPv4 address inside; pages get no WebRTC
+  (its mDNS lookups would bypass the proxy). Unresolvable subresource hosts fail on their own.
+  The route guard stays for early, clearer errors. The daily demo budget lives in `public_demo`,
+  not a Streamlit cache, because any client can clear Streamlit's caches.
+
 ## MVP scope (build this first)
 
 1. MCP server exposing structured extraction — implemented.

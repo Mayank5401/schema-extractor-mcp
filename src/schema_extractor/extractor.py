@@ -9,7 +9,6 @@ import asyncio
 import ipaddress
 import os
 import re
-import socket
 import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -20,7 +19,9 @@ from pydantic_ai import Agent, ModelRetry, NativeOutput
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Route, TimeoutError as PlaywrightTimeoutError
 
+from .egress import EgressProxy, UnresolvableHost, public_address
 from .models import get_model, uses_native_output
+from .public_demo import host_allowed
 from .schemas import KEY_FIELDS, SCHEMAS
 from .stats import (
     EMPTY_RETRY,
@@ -121,38 +122,37 @@ async def _validate_public_url(url: str) -> str:
     hostname = parsed.hostname
     if hostname is None:
         raise ValueError("url must include a hostname")
-
-    try:
-        address = ipaddress.ip_address(hostname)
-    except ValueError:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        try:
-            records = await asyncio.get_running_loop().getaddrinfo(
-                hostname, port, type=socket.SOCK_STREAM
-            )
-        except OSError as exc:
-            raise ValueError(f"Unable to resolve URL host {hostname!r}") from exc
-        addresses = {record[4][0] for record in records}
-    else:
-        addresses = {str(address)}
-
-    if not addresses:
-        raise ValueError(f"URL host {hostname!r} did not resolve to an IP address")
-
-    for resolved in addresses:
-        try:
-            is_public = ipaddress.ip_address(resolved).is_global
-        except ValueError as exc:
-            raise ValueError(f"URL host {hostname!r} resolved to an invalid IP address") from exc
-        if not is_public:
-            raise ValueError(f"URL host {hostname!r} resolves to a non-public IP address")
-
+    await public_address(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
     return url
 
 
-async def _guard_request(route: Route, blocked_requests: list[str]) -> None:
+# WebRTC can make Chromium send its own UDP (mDNS lookups of ".local" candidates) on the
+# local network, outside the proxy. Extraction never needs it, so pages don't get it.
+_NO_WEBRTC = """
+for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCIceCandidate',
+                    'RTCSessionDescription', 'RTCDataChannel']) {
+  try { delete window[name]; } catch (e) {}
+  try { Object.defineProperty(window, name, {value: undefined, configurable: false}); }
+  catch (e) {}
+}
+"""
+
+
+async def _guard_request(route: Route, blocked_requests: list[str],
+                         allowed_hosts: tuple[str, ...] = ()) -> None:
+    request = route.request
+    main_frame = request.is_navigation_request() and request.frame.parent_frame is None
+    if main_frame and allowed_hosts and not host_allowed(request.url, allowed_hosts):
+        blocked_requests.append(f"{_MOVED}{urlparse(request.url).hostname}, which this demo "
+                                "doesn't read")
+        await route.abort()
+        return
     try:
-        await _validate_public_url(route.request.url)
+        await _validate_public_url(request.url)
+    except UnresolvableHost as exc:
+        if main_frame:  # the page itself: say why it failed
+            blocked_requests.append(str(exc))
+        await route.abort()  # a dead image or tracker host fails on its own
     except ValueError as exc:
         blocked_requests.append(str(exc))
         await route.abort()
@@ -160,21 +160,48 @@ async def _guard_request(route: Route, blocked_requests: list[str]) -> None:
         await route.continue_()
 
 
+_MOVED = "the page moved to "
+
+
+def _blocked_error(reason: str) -> RuntimeError:
+    if reason.startswith(_MOVED):  # not unsafe, just off a public demo's site list
+        return RuntimeError(reason[0].upper() + reason[1:] + ".")
+    return RuntimeError(f"Blocked unsafe browser request: {reason}")
+
+
+def _check_final_host(page: Page, allowed_hosts: tuple[str, ...]) -> None:
+    """Refuse a page that redirected away from the sites a public demo may read."""
+    if allowed_hosts and not host_allowed(page.url, allowed_hosts):
+        host = urlparse(page.url).hostname or page.url
+        raise RuntimeError(f"The page moved to {host}, which this demo doesn't read.")
+
+
 @asynccontextmanager
-async def _open_page(url: str) -> AsyncGenerator[Page, None]:
-    """Open a rendered page after validating every browser request."""
+async def _open_page(url: str, allowed_hosts: tuple[str, ...] = ()) -> AsyncGenerator[Page, None]:
+    """Open a rendered page; the browser can reach public addresses only.
+
+    Every connection goes through a local proxy that checks its destination first, which
+    also covers redirects (Playwright routes only the first request of a chain). The route
+    guard refuses unsafe requests early, with a clearer reason. ``allowed_hosts``, when
+    given, limits where the page itself may end up.
+    """
     url = _validate_url(url)
     timeout_ms = _page_timeout_ms()
     from playwright.async_api import async_playwright
 
     started = time.perf_counter()
-    async with async_playwright() as p:
-        browser = await p.chromium.launch()
+    blocked_requests: list[str] = []
+    async with EgressProxy(blocked_requests) as proxy, async_playwright() as p:
+        browser = await p.chromium.launch(
+            # "<-loopback>" sends localhost through the proxy too (Chromium skips it by default).
+            proxy={"server": proxy.url, "bypass": "<-loopback>"},
+            args=["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"],
+        )
         try:
             context = await browser.new_context()
-            blocked_requests: list[str] = []
+            await context.add_init_script(_NO_WEBRTC)
             await context.route(
-                "**/*", lambda route: _guard_request(route, blocked_requests)
+                "**/*", lambda route: _guard_request(route, blocked_requests, allowed_hosts)
             )
             page = await context.new_page()
             started = mark_step("Start browser", started)
@@ -188,20 +215,24 @@ async def _open_page(url: str) -> AsyncGenerator[Page, None]:
                 ) from exc
             except PlaywrightError as exc:
                 if blocked_requests:
-                    raise RuntimeError(
-                        f"Blocked unsafe browser request: {blocked_requests[0]}"
-                    ) from exc
+                    raise _blocked_error(blocked_requests[0]) from exc
                 raise RuntimeError(f"Could not load page {url}: {exc}") from exc
             started = mark_step("Load page", started)
             if blocked_requests:
-                raise RuntimeError(f"Blocked unsafe browser request: {blocked_requests[0]}")
+                raise _blocked_error(blocked_requests[0])
             if response is not None and response.status >= 400:
                 raise PageFetchError(response.status, url)
             await page.wait_for_timeout(750)
+            if blocked_requests:
+                raise _blocked_error(blocked_requests[0])
+            _check_final_host(page, allowed_hosts)
             mark_step("Let page settle", started)
             yield page
+            # Checked again on the way out, so fetch_page never returns content from a page
+            # that was refused, or that moved off the site list while it was read.
             if blocked_requests:
-                raise RuntimeError(f"Blocked unsafe browser request: {blocked_requests[0]}")
+                raise _blocked_error(blocked_requests[0])
+            _check_final_host(page, allowed_hosts)
         finally:
             closing = time.perf_counter()
             await browser.close()
@@ -246,9 +277,13 @@ async def _page_content(
     return blob[:max_chars], html
 
 
-async def fetch_page(url: str, max_chars: int = 40_000) -> str:
-    """Render a public page and return visible text plus cleaned, relevant HTML."""
-    async with _open_page(url) as page:
+async def fetch_page(url: str, max_chars: int = 40_000, *,
+                     allowed_hosts: tuple[str, ...] = ()) -> str:
+    """Render a public page and return visible text plus cleaned, relevant HTML.
+
+    ``allowed_hosts`` (public demo) refuses a page that redirected to another site.
+    """
+    async with _open_page(url, allowed_hosts) as page:
         started = time.perf_counter()
         content, _ = await _page_content(page, max_chars)
         mark_step("Read page content", started)
@@ -300,9 +335,13 @@ def _resolve_schema(schema: str | type[BaseModel]) -> tuple[str, type[BaseModel]
 
 
 async def extract_with_stats(
-    url: str, schema: str | type[BaseModel] = "news", backend: str | None = None
+    url: str, schema: str | type[BaseModel] = "news", backend: str | None = None, *,
+    allowed_hosts: tuple[str, ...] = (),
 ) -> ExtractionRun:
-    """Like `extract`, but also report how long each step took and the tokens used."""
+    """Like `extract`, but also report how long each step took and the tokens used.
+
+    ``allowed_hosts`` (public demo) refuses a page that redirected to another site.
+    """
     schema, output_type = _resolve_schema(schema)
 
     started = time.perf_counter()
@@ -335,7 +374,9 @@ async def extract_with_stats(
 
     set_up = time.perf_counter()
     with collecting_fetch_steps() as fetch_steps:
-        page = await fetch_page(url)
+        # The site list is passed only when set, so simple stand-ins for fetch_page still fit.
+        page = await (fetch_page(url, allowed_hosts=allowed_hosts) if allowed_hosts
+                      else fetch_page(url))
     fetched = time.perf_counter()
     result = await agent.run(f"Extract `{schema}` data from this page:\n\n{page}")
     finished = time.perf_counter()

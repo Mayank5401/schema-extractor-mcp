@@ -71,7 +71,10 @@ def _model_http_error(exc: ModelHTTPError, backend: str) -> ErrorView:
         model = os.getenv("OLLAMA_MODEL", "qwen3:8b")
         return ErrorView(_failed(exc), hint="If the model isn't installed:", code=f"ollama pull {model}")
     if backend in API_KEYS and exc.status_code in (401, 403):
-        return ErrorView(_failed(exc), hint=f"Check `{API_KEYS[backend]}` in `.env`, then restart the app.")
+        # The Google client prefers GOOGLE_API_KEY when both are set.
+        key = ("`GOOGLE_API_KEY` (or `GEMINI_API_KEY`)" if backend == "gemini"
+               else f"`{API_KEYS[backend]}`")
+        return ErrorView(_failed(exc), hint=f"Check {key} in `.env`, then restart the app.")
     return ErrorView(_failed(exc))
 
 

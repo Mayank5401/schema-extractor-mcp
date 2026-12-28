@@ -109,6 +109,9 @@ async def test_fetch_page_uses_timeout_and_returns_clear_timeout_error(monkeypat
             raise PlaywrightTimeoutError("navigation timed out")
 
     class Context:
+        async def add_init_script(self, script):
+            assert "RTCPeerConnection" in script
+
         async def route(self, pattern, handler):
             assert pattern == "**/*"
             assert callable(handler)
@@ -124,7 +127,7 @@ async def test_fetch_page_uses_timeout_and_returns_clear_timeout_error(monkeypat
             pass
 
     class Chromium:
-        async def launch(self):
+        async def launch(self, **options):
             return Browser()
 
     class Playwright:
@@ -298,6 +301,10 @@ async def test_validate_public_url_checks_all_dns_answers(monkeypatch, addresses
 async def test_guard_request_aborts_unsafe_request(monkeypatch):
     class Request:
         url = "http://127.0.0.1"
+        frame = None
+
+        def is_navigation_request(self):
+            return False
 
     class FakeRoute:
         request = Request()
